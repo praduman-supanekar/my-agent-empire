@@ -96,7 +96,7 @@ export class ProviderRouter {
       },
       gemini: {
         provider: 'gemini',
-        model: 'gemini-2.5-flash',
+        model: 'gemini-3.5-flash-lite',
         requests: 0,
         failures: 0,
         failovers: 0,
@@ -164,8 +164,9 @@ export class ProviderRouter {
       {
         id: 'gemini',
         name: 'Google Gemini API (generativelanguage.googleapis.com/v1beta)',
-        defaultModel: 'gemini-2.5-flash',
+        defaultModel: 'gemini-3.5-flash-lite',
         availableModels: [
+          'gemini-3.5-flash-lite',
           'gemini-2.5-flash',
           'gemini-2.5-pro',
           'gemini-2.0-flash',
@@ -489,9 +490,11 @@ export class ProviderRouter {
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);
         const redactedErr = redactSecrets(message);
-        console.error(
-          `[ProviderRouter] Live call to ${providerId} (${modelToUse}) failed: ${redactedErr}`
-        );
+        if (!hasSimulation) {
+          console.error(
+            `[ProviderRouter] Live call to ${providerId} (${modelToUse}) failed: ${redactedErr}`
+          );
+        }
         liveErrors.push(`${providerId}(${modelToUse}): ${redactedErr}`);
         this.putInCooldown(providerId, redactedErr);
         failoverChain.push(`${providerId}(ERR:${redactedErr.slice(0, 36)})`);

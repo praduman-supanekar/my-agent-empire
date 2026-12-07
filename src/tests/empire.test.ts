@@ -263,14 +263,14 @@ test('5. Provider router live request shaping (Gemini/Groq/OpenRouter/GitHub) an
   // Verify live HTTP request shaping for Gemini v1beta
   const geminiShaped = router.shapeHttpRequest(
     'gemini',
-    'gemini-2.5-flash',
+    'gemini-3.5-flash-lite',
     'System prompt',
     'User goal',
     'test-gemini-key'
   );
   assert.equal(
     geminiShaped.url,
-    'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent'
+    'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent'
   );
   assert.equal(geminiShaped.headers['x-goog-api-key'], 'test-gemini-key');
 
@@ -454,7 +454,7 @@ test('8. Live provider execution mode writes structured JSON files (e.g. calcula
       const urlStr = String(input);
       assert.ok(
         urlStr.includes(
-          'generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent'
+          'generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent'
         )
       );
       const bodyObj = JSON.parse(String(init?.body || '{}'));
@@ -531,7 +531,7 @@ test('8. Live provider execution mode writes structured JSON files (e.g. calcula
     );
 
     assert.equal(state.status, 'COMPLETED');
-    assert.equal(state.selectedModel, 'gemini-2.5-flash');
+    assert.equal(state.selectedModel, 'gemini-3.5-flash-lite');
     assert.ok(fs.existsSync(path.join(calcWorkspace, 'calculator.js')));
     assert.ok(fs.existsSync(path.join(calcWorkspace, 'calculator.test.js')));
     assert.ok(fs.existsSync(path.join(calcWorkspace, 'README.md')));

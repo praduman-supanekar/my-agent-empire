@@ -82,8 +82,8 @@ async function startServer() {
         {
           id: 'auto',
           name: 'Auto Free-Tier Failover (Gemini -> Groq -> OpenRouter -> GitHub -> Mock)',
-          defaultModel: 'gemini-2.5-flash',
-          availableModels: ['gemini-2.5-flash'],
+          defaultModel: 'gemini-3.5-flash-lite',
+          availableModels: ['gemini-3.5-flash-lite'],
           configured: true,
         },
         ...sharedProviderRouter.getProviderCatalog().map((p) => ({

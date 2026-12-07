@@ -306,7 +306,7 @@ export class EmpireOrchestrator {
       ],
       status: 'IDLE',
       selectedProvider: 'auto',
-      selectedModel: 'gemini-2.5-flash',
+      selectedModel: 'gemini-3.5-flash-lite',
       maxParallelWorkers: 3,
       activeWorkerCount: 0,
       tasks,
@@ -347,12 +347,13 @@ export class EmpireOrchestrator {
               parsed.workspaceDir
             );
           }
-          // Upgrade legacy default mock model if provider is 'auto'
+          // Upgrade legacy default mock/old model if provider is 'auto'
           if (
             parsed.selectedProvider === 'auto' &&
-            parsed.selectedModel === 'empire-deterministic-mock-v1'
+            (parsed.selectedModel === 'empire-deterministic-mock-v1' ||
+              parsed.selectedModel === 'gemini-2.5-flash')
           ) {
-            parsed.selectedModel = 'gemini-2.5-flash';
+            parsed.selectedModel = 'gemini-3.5-flash-lite';
           }
           let recovered = false;
           for (const t of parsed.tasks) {
@@ -512,7 +513,7 @@ export class EmpireOrchestrator {
         title: 'Security Diff & Secret Leak Audit',
         description: `Scan workspace git diffs across ${primaryCodeFile} for secrets, traversal, and injection`,
         assignedAgent: 'SECURITY_AUDIT_AGENT',
-        depends_on: ['task-2-coding', 'task-3-debugging'],
+        depends_on: ['task-2-coding', 'task-3-debugging', 'task-4-testing'],
         read_paths: [primaryCodeFile, secondaryCodeFile],
         write_paths: [],
         status: 'PENDING',
@@ -871,7 +872,7 @@ export class EmpireOrchestrator {
           options.model !== 'empire-deterministic-mock-v1' &&
           options.model !== 'auto'
         ? options.model
-        : defaultLiveProvider?.defaultModel || 'gemini-2.5-flash';
+        : defaultLiveProvider?.defaultModel || 'gemini-3.5-flash-lite';
 
     if (options.workspaceDir) {
       this.setWorkspaceDir(options.workspaceDir);
@@ -1046,7 +1047,8 @@ Respond ONLY with a valid JSON object matching this exact schema:
 }
 Rules:
 - Never output markdown fences outside the JSON or placeholder stubs.
-- If creating a JavaScript module (.js/.mjs), export all requested functions cleanly (support both ESM export and CommonJS if appropriate, or standard ESM/CommonJS matching the project).`,
+- Strictly use ES Modules (\`import\` / \`export\`) and NEVER use CommonJS (\`require\` / \`module.exports\`) because the project root \`package.json\` uses \`"type": "module"\`.
+- Export all requested functions cleanly using ES Module \`export\` syntax.`,
         userPrompt: `User Goal: ${this.state.goal}\nAssigned Target File: ${targetPath}\nExisting Workspace Files: ${currentFilesList.join(', ') || '(empty)'}\nExisting File Contents:\n${fileContextSnippets.join('\n\n') || '(new file)'}`,
         expectJson: true,
       };
@@ -1060,7 +1062,7 @@ Respond ONLY with a valid JSON object matching this exact schema:
   "tldr": "Concise summary of verification or minimal fix under 200 chars",
   "files": []
 }
-If a bug or missing requirement is found in ${targetPath}, include the corrected file in "files": [{ "path": "${targetPath}", "content": "..." }]. If the existing file is already complete and accurate for the goal, return "files": [].`,
+If a bug or missing requirement is found in ${targetPath}, include the corrected file in "files": [{ "path": "${targetPath}", "content": "..." }]. Strictly use ES Modules (\`import\` / \`export\`) and NEVER use CommonJS (\`require\` / \`module.exports\`) because the project root \`package.json\` uses \`"type": "module"\`. If the existing file is already complete and accurate for the goal, return "files": [].`,
         userPrompt: `User Goal: ${this.state.goal}\nTarget File to Verify: ${targetPath}\nCurrent Workspace Files & Contents:\n${fileContextSnippets.join('\n\n')}`,
         expectJson: true,
       };
@@ -1080,7 +1082,8 @@ Respond ONLY with a valid JSON object matching this exact schema:
   ]
 }
 Rules:
-- Import the exact functions from the implementation file shown in Workspace Context using the matching module format (ESM import or CommonJS require).
+- Strictly use ES Modules (\`import\` / \`export\`, e.g., \`import test from 'node:test'; import assert from 'node:assert/strict';\`) and NEVER use CommonJS (\`require\` / \`module.exports\`) because the project root \`package.json\` uses \`"type": "module"\`.
+- Import the exact functions from the implementation file shown in Workspace Context using ES Module \`import\` syntax with explicit file extension (e.g., \`./calculator.js\`).
 - Ensure all assertions are accurate so \`node --test ${targetPath}\` passes with 0 failures.`,
         userPrompt: `User Goal: ${this.state.goal}\nTest File to Create: ${targetPath}\nImplementation Files in Workspace:\n${fileContextSnippets.join('\n\n')}`,
         expectJson: true,

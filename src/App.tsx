@@ -33,12 +33,12 @@ const PROVIDER_OPTIONS: Array<{
   {
     id: 'auto',
     label: 'Auto Free-Tier Failover (Live -> Mock)',
-    defaultModel: 'gemini-2.5-flash',
+    defaultModel: 'gemini-3.5-flash-lite',
   },
   {
     id: 'gemini',
-    label: 'Google Gemini (gemini-2.5-flash)',
-    defaultModel: 'gemini-2.5-flash',
+    label: 'Google Gemini (gemini-3.5-flash-lite)',
+    defaultModel: 'gemini-3.5-flash-lite',
   },
   {
     id: 'groq',
