@@ -1,15 +1,27 @@
+import 'dotenv/config';
 import express from 'express';
+import fs from 'node:fs';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import dotenv from 'dotenv';
 import { sharedOrchestrator } from './src/orchestrator/dagEngine';
-import { sharedProviderRouter } from './src/providers/providerRouter';
+import { ensureEnvLoaded, sharedProviderRouter } from './src/providers/providerRouter';
 import { evaluateRiskGate } from './src/security/riskGate';
 import { runDiagnosticSuite } from './src/diagnostics';
 import { SEVEN_AGENTS } from './src/types/empire';
 import type { AgentRole, ProposedAction, ProviderId } from './src/types/empire';
 
-dotenv.config();
+try {
+  const envFile = path.resolve(process.cwd(), '.env');
+  if (fs.existsSync(envFile) && typeof process.loadEnvFile === 'function') {
+    process.loadEnvFile(envFile);
+  } else {
+    dotenv.config();
+  }
+} catch {
+  // Ignore if .env is missing
+}
+ensureEnvLoaded();
 
 async function startServer() {
   const app = express();

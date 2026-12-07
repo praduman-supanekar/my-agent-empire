@@ -10,9 +10,20 @@
  *   node cli.mjs --stop
  */
 
+import 'dotenv/config';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+
+// Also support Node's built-in process.loadEnvFile with safe try/catch if .env exists
+try {
+  const envFile = path.resolve(process.cwd(), '.env');
+  if (fs.existsSync(envFile) && typeof process.loadEnvFile === 'function') {
+    process.loadEnvFile(envFile);
+  }
+} catch {
+  // Ignore if .env is missing
+}
 
 const args = process.argv.slice(2);
 
@@ -41,6 +52,7 @@ function runViaTsx(scriptArgs) {
   const result = spawnSync(cmd, finalArgs, {
     stdio: 'inherit',
     cwd: process.cwd(),
+    env: process.env,
   });
   process.exit(result.status ?? 0);
 }
@@ -100,10 +112,14 @@ const includeTier2Demo = args.includes('--tier2-demo');
 const shouldStop = args.includes('--stop');
 
 const inlineRunner = `
+import 'dotenv/config';
 import readline from 'node:readline/promises';
 import { stdin as input, stdout as output } from 'node:process';
 import { EmpireOrchestrator } from './src/orchestrator/dagEngine';
+import { ensureEnvLoaded } from './src/providers/providerRouter';
 import { runDiagnosticSuite } from './src/diagnostics';
+
+ensureEnvLoaded();
 
 async function promptOwnerApproval(req) {
   console.log('\\n==============================================================');
@@ -156,9 +172,17 @@ async function main() {
   }
 
   console.log('\\n--- DAG Execution Complete ---');
-  console.log('Final Status:', state.status);
+  console.log('Final Status:   ', state.status);
+  console.log('Active Model:   ', state.selectedModel);
+  console.log('Workspace Files:', (state.workspaceFiles || []).join(', '));
   for (const t of state.tasks) {
     console.log(\`[\${t.status}] \${t.assignedAgent}: \${t.outputTldr || t.title}\`);
+    if (t.rawTestResult) {
+      console.log(\`   -> Test Result: \${t.rawTestResult.passed} passed, \${t.rawTestResult.failed} failed\`);
+    }
+    if (t.error) {
+      console.log(\`   -> Error: \${t.error}\`);
+    }
   }
   const diag = await runDiagnosticSuite();
   console.log(\`\\nSelf-Diagnostics: \${diag.passedChecks}/\${diag.totalChecks} checks passed.\`);

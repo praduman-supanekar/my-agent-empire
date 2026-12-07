@@ -1,5 +1,28 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import dotenv from 'dotenv';
 import type { AgentRole, ProviderId, ProviderUsageMetrics } from '../types/empire';
 import { redactSecrets } from '../security/riskGate';
+
+/**
+ * Safely loads `.env` from the current working directory if present.
+ */
+export function ensureEnvLoaded(): void {
+  try {
+    const envPath = path.resolve(process.cwd(), '.env');
+    if (fs.existsSync(envPath)) {
+      if (typeof process.loadEnvFile === 'function') {
+        process.loadEnvFile(envPath);
+      } else {
+        dotenv.config({ path: envPath });
+      }
+    }
+  } catch {
+    // Ignore if .env is missing or unreadable
+  }
+}
+
+ensureEnvLoaded();
 
 export type ConcreteProviderId = Exclude<ProviderId, 'auto'>;
 
@@ -9,6 +32,8 @@ export interface ProviderRequest {
   userPrompt: string;
   preferredProvider?: ProviderId;
   preferredModel?: string;
+  expectJson?: boolean;
+  allowMockFallbackOnLiveFailure?: boolean;
 }
 
 export interface ProviderResponse {
@@ -41,12 +66,21 @@ export interface ShapedHttpCall {
 
 const COOLDOWN_MS = 30_000;
 
+function hasValidEnvKey(val: string | undefined, placeholder?: string): boolean {
+  if (!val) return false;
+  const trimmed = val.trim();
+  if (!trimmed) return false;
+  if (placeholder && trimmed === placeholder) return false;
+  return true;
+}
+
 export class ProviderRouter {
   private usage: Record<ConcreteProviderId, ProviderUsageMetrics>;
   private simulatedErrorMap: Map<ConcreteProviderId, number> = new Map();
   private customFetch?: typeof fetch;
 
   constructor(options?: { customFetch?: typeof fetch }) {
+    ensureEnvLoaded();
     this.customFetch = options?.customFetch;
     this.usage = {
       mock: {
@@ -69,9 +103,9 @@ export class ProviderRouter {
         promptTokens: 0,
         completionTokens: 0,
         totalTokens: 0,
-        configured: Boolean(
-          process.env.GEMINI_API_KEY &&
-            process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
+        configured: hasValidEnvKey(
+          process.env.GEMINI_API_KEY,
+          'MY_GEMINI_API_KEY'
         ),
       },
       groq: {
@@ -83,7 +117,7 @@ export class ProviderRouter {
         promptTokens: 0,
         completionTokens: 0,
         totalTokens: 0,
-        configured: Boolean(process.env.GROQ_API_KEY),
+        configured: hasValidEnvKey(process.env.GROQ_API_KEY),
       },
       openrouter: {
         provider: 'openrouter',
@@ -94,7 +128,7 @@ export class ProviderRouter {
         promptTokens: 0,
         completionTokens: 0,
         totalTokens: 0,
-        configured: Boolean(process.env.OPENROUTER_API_KEY),
+        configured: hasValidEnvKey(process.env.OPENROUTER_API_KEY),
       },
       github: {
         provider: 'github',
@@ -105,7 +139,7 @@ export class ProviderRouter {
         promptTokens: 0,
         completionTokens: 0,
         totalTokens: 0,
-        configured: Boolean(process.env.GITHUB_TOKEN),
+        configured: hasValidEnvKey(process.env.GITHUB_TOKEN),
       },
       local_llama: {
         provider: 'local_llama',
@@ -125,6 +159,7 @@ export class ProviderRouter {
   }
 
   public getProviderCatalog(): ProviderConfig[] {
+    ensureEnvLoaded();
     return [
       {
         id: 'gemini',
@@ -132,16 +167,13 @@ export class ProviderRouter {
         defaultModel: 'gemini-2.5-flash',
         availableModels: [
           'gemini-2.5-flash',
-          'gemini-3.1-flash-lite',
-          'gemini-4-hydrogen',
+          'gemini-2.5-pro',
+          'gemini-2.0-flash',
         ],
         baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
         envKeyName: 'GEMINI_API_KEY',
         isConfigured: () =>
-          Boolean(
-            process.env.GEMINI_API_KEY &&
-              process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
-          ),
+          hasValidEnvKey(process.env.GEMINI_API_KEY, 'MY_GEMINI_API_KEY'),
       },
       {
         id: 'groq',
@@ -150,7 +182,7 @@ export class ProviderRouter {
         availableModels: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'],
         baseUrl: 'https://api.groq.com/openai/v1',
         envKeyName: 'GROQ_API_KEY',
-        isConfigured: () => Boolean(process.env.GROQ_API_KEY),
+        isConfigured: () => hasValidEnvKey(process.env.GROQ_API_KEY),
       },
       {
         id: 'openrouter',
@@ -163,7 +195,7 @@ export class ProviderRouter {
         ],
         baseUrl: 'https://openrouter.ai/api/v1',
         envKeyName: 'OPENROUTER_API_KEY',
-        isConfigured: () => Boolean(process.env.OPENROUTER_API_KEY),
+        isConfigured: () => hasValidEnvKey(process.env.OPENROUTER_API_KEY),
       },
       {
         id: 'github',
@@ -172,7 +204,7 @@ export class ProviderRouter {
         availableModels: ['gpt-4o-mini', 'Phi-3.5-mini-instruct'],
         baseUrl: 'https://models.inference.ai.azure.com',
         envKeyName: 'GITHUB_TOKEN',
-        isConfigured: () => Boolean(process.env.GITHUB_TOKEN),
+        isConfigured: () => hasValidEnvKey(process.env.GITHUB_TOKEN),
       },
       {
         id: 'local_llama',
@@ -199,6 +231,12 @@ export class ProviderRouter {
 
   public hasAnyLiveProviderConfigured(): boolean {
     return this.getProviderCatalog().some(
+      (c) => c.id !== 'mock' && c.isConfigured()
+    );
+  }
+
+  public getFirstConfiguredLiveProvider(): ProviderConfig | undefined {
+    return this.getProviderCatalog().find(
       (c) => c.id !== 'mock' && c.isConfigured()
     );
   }
@@ -242,23 +280,43 @@ export class ProviderRouter {
   }
 
   /**
-   * Pure deterministic helper that shapes the exact HTTP request (URL, headers, JSON body)
-   * for any live provider adapter so tests can verify request shaping without leaking keys.
+   * Shapes the exact HTTP request (URL, headers, JSON body) for any live provider adapter.
    */
   public shapeHttpRequest(
     providerId: ConcreteProviderId,
     model: string,
     systemPrompt: string,
     userPrompt: string,
-    apiKeyOverride?: string
+    apiKeyOverride?: string,
+    expectJson?: boolean
   ): ShapedHttpCall {
     const config = this.getProviderCatalog().find((c) => c.id === providerId)!;
 
     if (providerId === 'gemini') {
-      const apiKey = apiKeyOverride || process.env.GEMINI_API_KEY || '';
+      const apiKey = (
+        apiKeyOverride ||
+        process.env.GEMINI_API_KEY ||
+        ''
+      ).trim();
       const base =
         config.baseUrl || 'https://generativelanguage.googleapis.com/v1beta';
       const url = `${base}/models/${encodeURIComponent(model)}:generateContent`;
+      const body: Record<string, unknown> = {
+        systemInstruction: {
+          parts: [{ text: systemPrompt }],
+        },
+        contents: [
+          {
+            role: 'user',
+            parts: [{ text: userPrompt }],
+          },
+        ],
+      };
+      if (expectJson) {
+        body.generationConfig = {
+          responseMimeType: 'application/json',
+        };
+      }
       return {
         provider: 'gemini',
         url,
@@ -267,24 +325,18 @@ export class ProviderRouter {
           'x-goog-api-key': apiKey,
           'User-Agent': 'aistudio-build',
         },
-        body: {
-          systemInstruction: {
-            parts: [{ text: systemPrompt }],
-          },
-          contents: [
-            {
-              role: 'user',
-              parts: [{ text: userPrompt }],
-            },
-          ],
-        },
+        body,
       };
     }
 
     const apiKeyMap: Record<string, string | undefined> = {
-      groq: apiKeyOverride || process.env.GROQ_API_KEY,
-      openrouter: apiKeyOverride || process.env.OPENROUTER_API_KEY,
-      github: apiKeyOverride || process.env.GITHUB_TOKEN,
+      groq: (apiKeyOverride || process.env.GROQ_API_KEY || '').trim(),
+      openrouter: (
+        apiKeyOverride ||
+        process.env.OPENROUTER_API_KEY ||
+        ''
+      ).trim(),
+      github: (apiKeyOverride || process.env.GITHUB_TOKEN || '').trim(),
       local_llama: 'local-no-key-needed',
     };
 
@@ -312,7 +364,12 @@ export class ProviderRouter {
   }
 
   public async complete(req: ProviderRequest): Promise<ProviderResponse> {
+    ensureEnvLoaded();
     const preferred = req.preferredProvider || 'auto';
+    const anyLiveConfigured = this.hasAnyLiveProviderConfigured();
+    const hasSimulatedErrors = this.simulatedErrorMap.size > 0;
+
+    // Build candidate provider chain
     const candidateOrder: ConcreteProviderId[] = [];
 
     if (preferred === 'mock') {
@@ -327,17 +384,29 @@ export class ProviderRouter {
         'openrouter',
         'github',
         'local_llama',
-        'mock',
       ];
       for (const p of livePriority) {
         if (!candidateOrder.includes(p)) {
           candidateOrder.push(p);
         }
       }
+
+      // Only append 'mock' to the candidate list when:
+      // 1) ZERO live API keys exist in .env, OR
+      // 2) Simulated 429/5xx failover tests are running, OR
+      // 3) allowMockFallbackOnLiveFailure is explicitly enabled
+      if (
+        !anyLiveConfigured ||
+        hasSimulatedErrors ||
+        req.allowMockFallbackOnLiveFailure
+      ) {
+        candidateOrder.push('mock');
+      }
     }
 
     const failoverChain: string[] = [];
     let failoverOccurred = false;
+    const liveErrors: string[] = [];
 
     for (let i = 0; i < candidateOrder.length; i++) {
       const providerId = candidateOrder[i];
@@ -354,13 +423,19 @@ export class ProviderRouter {
         continue;
       }
 
+      // Ensure live providers NEVER receive 'empire-deterministic-mock-v1' as model name
+      const requestedModel = req.preferredModel;
+      const isValidLiveModel =
+        requestedModel &&
+        requestedModel !== 'auto' &&
+        requestedModel !== 'empire-deterministic-mock-v1' &&
+        config.availableModels.includes(requestedModel);
+
       const modelToUse =
-        i === 0 &&
-        req.preferredModel &&
-        req.preferredModel !== 'auto' &&
-        (providerId === 'mock' ||
-          req.preferredModel !== 'empire-deterministic-mock-v1')
-          ? req.preferredModel
+        providerId === 'mock'
+          ? 'empire-deterministic-mock-v1'
+          : i === 0 && isValidLiveModel
+          ? requestedModel!
           : config.defaultModel;
 
       try {
@@ -376,7 +451,8 @@ export class ProviderRouter {
           modelToUse,
           req.agent,
           req.systemPrompt,
-          req.userPrompt
+          req.userPrompt,
+          req.expectJson
         );
 
         const promptTokens =
@@ -412,10 +488,28 @@ export class ProviderRouter {
         };
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);
-        this.putInCooldown(providerId, message);
-        failoverChain.push(`${providerId}(ERR:${message.slice(0, 36)})`);
+        const redactedErr = redactSecrets(message);
+        console.error(
+          `[ProviderRouter] Live call to ${providerId} (${modelToUse}) failed: ${redactedErr}`
+        );
+        liveErrors.push(`${providerId}(${modelToUse}): ${redactedErr}`);
+        this.putInCooldown(providerId, redactedErr);
+        failoverChain.push(`${providerId}(ERR:${redactedErr.slice(0, 36)})`);
         failoverOccurred = true;
       }
+    }
+
+    // If a live provider was configured and requested (and no simulation is active),
+    // throw the explicit live API error instead of silently masking it with mock output!
+    if (
+      preferred !== 'mock' &&
+      anyLiveConfigured &&
+      !hasSimulatedErrors &&
+      !req.allowMockFallbackOnLiveFailure
+    ) {
+      throw new Error(
+        `All configured live AI providers failed: ${liveErrors.join(' | ')}`
+      );
     }
 
     const fallbackText = this.generateDeterministicMock(req.agent, req.userPrompt);
@@ -436,7 +530,8 @@ export class ProviderRouter {
     model: string,
     agent: AgentRole,
     systemPrompt: string,
-    userPrompt: string
+    userPrompt: string,
+    expectJson?: boolean
   ): Promise<{
     text: string;
     promptTokens?: number;
@@ -453,17 +548,19 @@ export class ProviderRouter {
       providerId,
       model,
       systemPrompt,
-      userPrompt
+      userPrompt,
+      undefined,
+      expectJson
     );
 
     if (providerId === 'gemini') {
       const apiKey = shaped.headers['x-goog-api-key'];
-      if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+      if (!hasValidEnvKey(apiKey, 'MY_GEMINI_API_KEY')) {
         throw new Error('HTTP 401: GEMINI_API_KEY not configured');
       }
 
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 20_000);
+      const timeout = setTimeout(() => controller.abort(), 30_000);
       try {
         const res = await fetchFn(shaped.url, {
           method: 'POST',
@@ -473,7 +570,15 @@ export class ProviderRouter {
         });
 
         if (!res.ok) {
-          throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+          let errBody = '';
+          try {
+            errBody = (await res.text()).slice(0, 300);
+          } catch {
+            // ignore
+          }
+          throw new Error(
+            `HTTP ${res.status} ${res.statusText}${errBody ? ` - ${errBody}` : ''}`
+          );
         }
 
         const data = (await res.json()) as {
@@ -514,7 +619,7 @@ export class ProviderRouter {
     }
 
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 20_000);
+    const timeout = setTimeout(() => controller.abort(), 30_000);
 
     try {
       const res = await fetchFn(shaped.url, {
@@ -525,7 +630,15 @@ export class ProviderRouter {
       });
 
       if (!res.ok) {
-        throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+        let errBody = '';
+        try {
+          errBody = (await res.text()).slice(0, 300);
+        } catch {
+          // ignore
+        }
+        throw new Error(
+          `HTTP ${res.status} ${res.statusText}${errBody ? ` - ${errBody}` : ''}`
+        );
       }
 
       const data = (await res.json()) as {

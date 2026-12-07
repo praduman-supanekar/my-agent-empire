@@ -104,9 +104,13 @@ export async function runDiagnosticSuite(): Promise<SelfTestSuiteReport> {
       const stateFile = path.join(tmpDir, 'dag-state.json');
       const orch = new EmpireOrchestrator({
         stateFilePath: stateFile,
-        workspaceRoot: process.cwd(),
+        workspaceRoot: tmpDir,
+        workspaceDir: path.join(tmpDir, 'diag-ws-1'),
       });
-      const finalState = await orch.startGoal('Verify 7-agent DAG execution order');
+      const finalState = await orch.startGoal(
+        'Verify 7-agent DAG execution order',
+        { provider: 'mock' }
+      );
       if (finalState.status !== 'COMPLETED') {
         throw new Error(`Expected COMPLETED state, got ${finalState.status}`);
       }
@@ -126,7 +130,8 @@ export async function runDiagnosticSuite(): Promise<SelfTestSuiteReport> {
       const stateFile = path.join(tmpDir, 'conflict-state.json');
       const orch = new EmpireOrchestrator({
         stateFilePath: stateFile,
-        workspaceRoot: process.cwd(),
+        workspaceRoot: tmpDir,
+        workspaceDir: path.join(tmpDir, 'diag-ws-2'),
       });
       const initialHash = orch.recordFileRead(
         'src/core/module.ts',
@@ -204,8 +209,13 @@ export async function runDiagnosticSuite(): Promise<SelfTestSuiteReport> {
 
       // Verify Orchestrator pauses on Tier 2 and blocks on Deny
       const stateFile = path.join(tmpDir, 'tier2-state.json');
-      const orch = new EmpireOrchestrator({ stateFilePath: stateFile });
+      const orch = new EmpireOrchestrator({
+        stateFilePath: stateFile,
+        workspaceRoot: tmpDir,
+        workspaceDir: path.join(tmpDir, 'diag-ws-3'),
+      });
       const pausedState = await orch.startGoal('Test Tier 2 Pause', {
+        provider: 'mock',
         includeTier2Demo: true,
       });
       if (pausedState.status !== 'PAUSED_APPROVAL') {

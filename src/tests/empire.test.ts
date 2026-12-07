@@ -442,3 +442,117 @@ test('7. Real WorkspaceToolEngine (os.tmpdir): write_file/read_file SHA-256 lock
 
   fs.rmSync(tmpWorkspace, { recursive: true, force: true });
 });
+
+test('8. Live provider execution mode writes structured JSON files (e.g. calculator.js + calculator.test.js) and runs node --test', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'empire-live-calc-'));
+  const calcWorkspace = path.join(tmpDir, 'test-calculator');
+  const prevGeminiKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = 'AIzaSySimulatedLiveKeyForTestOnly123456';
+
+  try {
+    const customFetch: typeof fetch = async (input, init) => {
+      const urlStr = String(input);
+      assert.ok(
+        urlStr.includes(
+          'generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent'
+        )
+      );
+      const bodyObj = JSON.parse(String(init?.body || '{}'));
+      const sysText =
+        bodyObj?.systemInstruction?.parts?.[0]?.text || '';
+
+      let replyText = 'TLDR: Completed analysis.\nBODY: OK.';
+      if (sysText.includes('Main Coordinator Agent') && sysText.includes('primaryCodeFile')) {
+        replyText = JSON.stringify({
+          tldr: 'Planned calculator.js and calculator.test.js DAG',
+          primaryCodeFile: 'calculator.js',
+          testFile: 'calculator.test.js',
+          docFile: 'README.md',
+        });
+      } else if (sysText.includes('Coding Agent (CODING_AGENT)')) {
+        replyText = JSON.stringify({
+          tldr: 'Implemented calculator.js with add and multiply functions',
+          files: [
+            {
+              path: 'calculator.js',
+              content:
+                'export function add(a, b) { return a + b; }\nexport function multiply(a, b) { return a * b; }\n',
+            },
+          ],
+        });
+      } else if (sysText.includes('Debugging Agent (DEBUGGING_AGENT)')) {
+        replyText = JSON.stringify({
+          tldr: 'Verified calculator.js exports and arithmetic guards',
+          files: [],
+        });
+      } else if (sysText.includes('Testing Agent (TESTING_AGENT)')) {
+        replyText = JSON.stringify({
+          tldr: 'Created calculator.test.js using node:test',
+          files: [
+            {
+              path: 'calculator.test.js',
+              content:
+                'import test from "node:test";\nimport assert from "node:assert/strict";\nimport { add, multiply } from "./calculator.js";\ntest("calculator operations", () => {\n  assert.equal(add(2, 3), 5);\n  assert.equal(multiply(4, 5), 20);\n});\n',
+            },
+          ],
+        });
+      } else if (sysText.includes('Documentation Agent (DOCUMENTATION_AGENT)')) {
+        replyText = JSON.stringify({
+          tldr: 'Wrote README.md for calculator module',
+          files: [
+            {
+              path: 'README.md',
+              content: '# Calculator Module\n\nExports `add(a, b)` and `multiply(a, b)`.\n',
+            },
+          ],
+        });
+      }
+
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: replyText }] } }],
+          usageMetadata: { promptTokenCount: 40, candidatesTokenCount: 60 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    const liveRouter = new ProviderRouter({ customFetch });
+    const orch = new EmpireOrchestrator({
+      stateFilePath: path.join(tmpDir, 'state.json'),
+      workspaceRoot: tmpDir,
+      workspaceDir: calcWorkspace,
+      providerRouter: liveRouter,
+    });
+
+    const state = await orch.startGoal(
+      'Create a simple calculator.js and calculator.test.js with add and multiply',
+      { provider: 'auto' }
+    );
+
+    assert.equal(state.status, 'COMPLETED');
+    assert.equal(state.selectedModel, 'gemini-2.5-flash');
+    assert.ok(fs.existsSync(path.join(calcWorkspace, 'calculator.js')));
+    assert.ok(fs.existsSync(path.join(calcWorkspace, 'calculator.test.js')));
+    assert.ok(fs.existsSync(path.join(calcWorkspace, 'README.md')));
+    // Ensure hardcoded template files were NOT created in live mode
+    assert.equal(
+      fs.existsSync(path.join(calcWorkspace, 'src/core/module.ts')),
+      false
+    );
+
+    const testingTask = state.tasks.find(
+      (t) => t.assignedAgent === 'TESTING_AGENT'
+    )!;
+    assert.ok(testingTask.rawTestResult);
+    assert.equal(testingTask.rawTestResult.passed, 1);
+    assert.equal(testingTask.rawTestResult.failed, 0);
+  } finally {
+    if (prevGeminiKey === undefined) {
+      delete process.env.GEMINI_API_KEY;
+    } else {
+      process.env.GEMINI_API_KEY = prevGeminiKey;
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -496,6 +496,29 @@ export class WorkspaceToolEngine {
     };
   }
 
+  public writeFile(params: {
+    relPath: string;
+    content: string;
+    expectedBaseSha256?: string;
+    agent?: AgentRole;
+    taskId?: string;
+    assignedWritePaths?: string[];
+    concurrentActiveReaders?: AgentRole[];
+    ownerApprovedOutScope?: boolean;
+  }): WriteFileResult {
+    return this.write_file(params);
+  }
+
+  public runCommand(params: {
+    cmd: string;
+    cwd?: string;
+    agent?: AgentRole;
+    actionType?: 'RUN_TEST' | 'SHELL_CMD';
+    ownerApproved?: boolean;
+  }): RunCommandResult {
+    return this.run_command(params);
+  }
+
   /**
    * Runs a shell or test command inside `workspaceDir`:
    * - Always evaluates through `evaluateRiskGate()` first
