@@ -1,0 +1,240 @@
+import express from 'express';
+import path from 'node:path';
+import { createServer as createViteServer } from 'vite';
+import dotenv from 'dotenv';
+import { sharedOrchestrator } from './src/orchestrator/dagEngine';
+import { sharedProviderRouter } from './src/providers/providerRouter';
+import { evaluateRiskGate } from './src/security/riskGate';
+import { runDiagnosticSuite } from './src/diagnostics';
+import { SEVEN_AGENTS } from './src/types/empire';
+import type { AgentRole, ProposedAction, ProviderId } from './src/types/empire';
+
+dotenv.config();
+
+async function startServer() {
+  const app = express();
+  const PORT = 3000;
+
+  app.use(express.json({ limit: '1mb' }));
+
+  // 1. Health & Runtime Telemetry Endpoint
+  app.get('/api/health', (_req, res) => {
+    const mem = process.memoryUsage();
+    res.json({
+      status: 'ok',
+      service: 'MY AGENT EMPIRE',
+      architecture: '1-Level Coordinator-to-Worker (Strictly 7 Agents)',
+      agentCount: Object.keys(SEVEN_AGENTS).length,
+      agents: Object.values(SEVEN_AGENTS),
+      runtime: {
+        nodeVersion: process.version,
+        platform: process.platform,
+        arch: process.arch,
+        rssMb: Math.round((mem.rss / 1024 / 1024) * 10) / 10,
+        heapUsedMb: Math.round((mem.heapUsed / 1024 / 1024) * 10) / 10,
+      },
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  // 2. Self-Test & Continuous Verification Endpoint
+  app.post('/api/self-test', async (_req, res) => {
+    try {
+      const report = await runDiagnosticSuite();
+      res.json(report);
+    } catch (err: unknown) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  app.get('/api/self-test', async (_req, res) => {
+    try {
+      const report = await runDiagnosticSuite();
+      res.json(report);
+    } catch (err: unknown) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  // 3. Get Current Orchestrator State, Providers & Agents
+  app.get('/api/state', (_req, res) => {
+    res.json({
+      state: sharedOrchestrator.getState(),
+      agents: Object.values(SEVEN_AGENTS),
+      providers: sharedProviderRouter.getProviderCatalog().map((p) => ({
+        id: p.id,
+        name: p.name,
+        defaultModel: p.defaultModel,
+        availableModels: p.availableModels,
+        configured: p.isConfigured(),
+        envKeyName: p.envKeyName,
+      })),
+      providerMetrics: sharedProviderRouter.getMetrics(),
+    });
+  });
+
+  // 4. Start a New 7-Agent Orchestration Goal
+  app.post('/api/orchestrate', async (req, res) => {
+    try {
+      const { goal, provider, model, includeTier2Demo } = req.body as {
+        goal?: string;
+        provider?: ProviderId;
+        model?: string;
+        includeTier2Demo?: boolean;
+      };
+
+      if (!goal || typeof goal !== 'string' || !goal.trim()) {
+        res.status(400).json({ error: 'Goal description is required.' });
+        return;
+      }
+
+      const state = await sharedOrchestrator.startGoal(goal.trim(), {
+        provider,
+        model,
+        includeTier2Demo: Boolean(includeTier2Demo),
+      });
+
+      res.json({
+        state,
+        providerMetrics: sharedProviderRouter.getMetrics(),
+      });
+    } catch (err: unknown) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  // 5. Select Provider / Model
+  app.post('/api/provider', (req, res) => {
+    const { provider, model } = req.body as {
+      provider?: ProviderId;
+      model?: string;
+    };
+    if (!provider || !model) {
+      res.status(400).json({ error: 'provider and model are required' });
+      return;
+    }
+    const state = sharedOrchestrator.setProvider(provider, model);
+    res.json({
+      state,
+      providerMetrics: sharedProviderRouter.getMetrics(),
+    });
+  });
+
+  // 6. Simulate Provider Failover (429/503) for Live Verification
+  app.post('/api/provider/simulate-failover', async (_req, res) => {
+    sharedProviderRouter.simulateError('gemini', 429);
+    sharedProviderRouter.simulateError('groq', 503);
+    const response = await sharedProviderRouter.complete({
+      agent: 'MAIN_COORDINATOR',
+      systemPrompt: 'Verify failover behavior.',
+      userPrompt: 'Test HTTP 429 + HTTP 503 automatic cooldown and failover.',
+      preferredProvider: 'gemini',
+    });
+    sharedOrchestrator.emitMessage(
+      'PROGRESS',
+      'MAIN_COORDINATOR',
+      'ALL',
+      `Failover verified: ${response.failoverChain.join(' -> ')}`,
+      `Simulated HTTP 429 on Gemini and HTTP 503 on Groq. Router placed failing providers in 30s cooldown and completed request via ${response.providerUsed} (${response.modelUsed}).`
+    );
+    sharedProviderRouter.clearSimulatedErrors();
+    res.json({
+      failoverResult: response,
+      state: sharedOrchestrator.getState(),
+      providerMetrics: sharedProviderRouter.getMetrics(),
+    });
+  });
+
+  // 7. Resolve Pending Tier 2 Owner Approval (Approve / Deny, default Deny)
+  app.post('/api/approval', async (req, res) => {
+    try {
+      const { approvalId, decision } = req.body as {
+        approvalId?: string;
+        decision?: 'APPROVE' | 'DENY';
+      };
+      if (!approvalId) {
+        res.status(400).json({ error: 'approvalId is required' });
+        return;
+      }
+      const safeDecision = decision === 'APPROVE' ? 'APPROVE' : 'DENY';
+      const state = await sharedOrchestrator.resolveOwnerApproval(
+        approvalId,
+        safeDecision
+      );
+      res.json({ state });
+    } catch (err: unknown) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  // 8. Emergency Stop Endpoint (/api/stop)
+  app.post('/api/stop', (_req, res) => {
+    const state = sharedOrchestrator.emergencyStop();
+    res.json({
+      stopped: true,
+      state,
+    });
+  });
+
+  // 9. Interactive 4-Tier Risk Gate Evaluator & Safety Scenario Simulator
+  app.post('/api/security/evaluate', (req, res) => {
+    const { agent, action, assignedReadPaths, assignedWritePaths } = req.body as {
+      agent?: AgentRole;
+      action?: ProposedAction;
+      assignedReadPaths?: string[];
+      assignedWritePaths?: string[];
+    };
+    if (!agent || !action) {
+      res.status(400).json({ error: 'agent and action are required' });
+      return;
+    }
+    const evaluation = evaluateRiskGate({
+      agent,
+      action,
+      assignedReadPaths: assignedReadPaths || ['src/**'],
+      assignedWritePaths: assignedWritePaths || ['src/core/module.ts'],
+    });
+    res.json({ evaluation });
+  });
+
+  app.post('/api/demo-scenario', async (req, res) => {
+    const { mode } = req.body as {
+      mode?: 'TIER2_APPROVAL' | 'FILE_CONFLICT' | 'TIER3_BLOCK';
+    };
+    if (!mode) {
+      res.status(400).json({ error: 'mode is required' });
+      return;
+    }
+    const state = await sharedOrchestrator.triggerSafetyDemo(mode);
+    res.json({ state });
+  });
+
+  // Vite middleware for development, static dist for production
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.join(process.cwd(), 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`MY AGENT EMPIRE server listening on http://localhost:${PORT}`);
+  });
+}
+
+startServer();

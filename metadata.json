@@ -1,0 +1,6 @@
+{
+  "name": "MY AGENT EMPIRE",
+  "description": "Lightweight, mobile-first 7-agent coding orchestration engine with deterministic 4-tier risk gates, SHA-256 conflict locking, and free-tier AI provider failover.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
