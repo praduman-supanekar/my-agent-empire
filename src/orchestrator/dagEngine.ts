@@ -5,17 +5,23 @@ import type {
   AgentRole,
   AuditLogEntry,
   BusMessage,
-  FileClaim,
   MessageType,
   OrchestratorState,
   OwnerApprovalRequest,
-  ProposedAction,
   ProviderId,
   TaskNode,
 } from '../types/empire';
 import { SEVEN_AGENTS } from '../types/empire';
-import { evaluateRiskGate, redactSecrets } from '../security/riskGate';
-import { ProviderRouter, sharedProviderRouter } from '../providers/providerRouter';
+import {
+  evaluateRiskGate,
+  redactSecrets,
+  resolveWorkspaceJail,
+} from '../security/riskGate';
+import {
+  ProviderRouter,
+  sharedProviderRouter,
+} from '../providers/providerRouter';
+import { WorkspaceToolEngine } from '../tools/workspaceTools';
 
 export function computeSha256(content: string): string {
   return crypto.createHash('sha256').update(content, 'utf8').digest('hex');
@@ -38,23 +44,76 @@ export function enforceCompactMessage(
 export interface OrchestratorOptions {
   stateFilePath?: string;
   workspaceRoot?: string;
+  workspaceDir?: string;
   providerRouter?: ProviderRouter;
 }
 
 export class EmpireOrchestrator {
   private stateFilePath: string;
   private workspaceRoot: string;
+  private workspaceDir: string;
   private router: ProviderRouter;
+  private tools: WorkspaceToolEngine;
   private state: OrchestratorState;
   private emergencyStopRequested = false;
 
   constructor(options: OrchestratorOptions = {}) {
     this.workspaceRoot = options.workspaceRoot || process.cwd();
+    const defaultWorkspace = path.resolve(
+      this.workspaceRoot,
+      options.workspaceDir || './workspace'
+    );
+    this.workspaceDir = defaultWorkspace;
     this.stateFilePath =
       options.stateFilePath ||
       path.join(this.workspaceRoot, 'data', 'state.json');
     this.router = options.providerRouter || sharedProviderRouter;
+
     this.state = this.loadOrInitState();
+    this.tools = this.createToolEngine(this.state.workspaceDir || this.workspaceDir);
+    this.tools.seedDefaultWorkspaceIfEmpty();
+    this.syncVirtualFilesFromDisk();
+  }
+
+  private createToolEngine(targetWorkspaceDir: string): WorkspaceToolEngine {
+    // Enforce workspace jail relative to process.cwd() unless an isolated os.tmpdir() test path is used
+    const resolved = path.resolve(this.workspaceRoot, targetWorkspaceDir);
+    const engine = new WorkspaceToolEngine({
+      workspaceDir: resolved,
+      fileClaims: this.state?.fileClaims || {},
+      onFileConflict: (relPath, writerAgent, taskId, reason) => {
+        this.emitMessage(
+          'FILE_CONFLICT',
+          writerAgent,
+          'MAIN_COORDINATOR',
+          `FILE_CONFLICT on ${relPath}: SHA-256 optimistic lock mismatch.`,
+          reason,
+          taskId
+        );
+      },
+    });
+    return engine;
+  }
+
+  private syncVirtualFilesFromDisk(): void {
+    try {
+      const files = this.tools.list_files('.');
+      this.state.workspaceFiles = files;
+      for (const relPath of files) {
+        try {
+          const readRes = this.tools.read_file(relPath);
+          this.state.virtualFiles[relPath] = {
+            content: readRes.rawContent,
+            sha256: readRes.sha256,
+            updatedAt: new Date().toISOString(),
+          };
+        } catch {
+          // ignore unreadable file
+        }
+      }
+    } catch {
+      // ignore if workspace not yet ready
+    }
   }
 
   private getInitialVirtualFiles(): Record<
@@ -64,7 +123,7 @@ export class EmpireOrchestrator {
     const now = new Date().toISOString();
     const initial: Record<string, string> = {
       'src/core/module.ts':
-        'export function executeFeature(input: string): string {\n  return `Processed: ${input}`;\n}\n',
+        'export function executeFeature(input: string): string {\n  return `Processed: ${input.trim()}`;\n}\n',
       'src/core/debuggerPatch.ts':
         'export function validateInput(val: unknown): boolean {\n  return typeof val === "string" && val.trim().length > 0;\n}\n',
       'src/tests/feature.test.ts':
@@ -92,12 +151,23 @@ export class EmpireOrchestrator {
     const defaultGoal =
       'Build & verify resilient rate-limiter middleware with security audit and Termux docs';
     const tasks = this.buildDefault7AgentDag(defaultGoal);
+    const relWorkspace =
+      path.relative(this.workspaceRoot, this.workspaceDir) || './workspace';
     return {
       runId: `run-${Date.now()}`,
       goal: defaultGoal,
+      workspaceDir: relWorkspace.startsWith('.')
+        ? relWorkspace
+        : `./${relWorkspace}`,
+      workspaceFiles: [
+        'src/core/module.ts',
+        'src/core/debuggerPatch.ts',
+        'src/tests/feature.test.ts',
+        'docs/ARCHITECTURE.md',
+      ],
       status: 'IDLE',
-      selectedProvider: 'mock',
-      selectedModel: 'empire-deterministic-mock-v1',
+      selectedProvider: 'auto',
+      selectedModel: 'gemini-2.5-flash',
       maxParallelWorkers: 3,
       activeWorkerCount: 0,
       tasks,
@@ -110,7 +180,7 @@ export class EmpireOrchestrator {
           type: 'TASK_ASSIGN',
           fromAgent: 'MAIN_COORDINATOR',
           toAgent: 'ALL',
-          tldr: 'Main Coordinator initialized 7-agent DAG with read/write path isolation.',
+          tldr: 'Main Coordinator initialized 7-agent Real Workspace DAG with SHA-256 locking.',
           body: 'Task DAG ready: task-1 (Research) -> [task-2 (Coding), task-3 (Debugging), task-4 (Testing)] in parallel -> [task-5 (Security Audit), task-6 (Documentation)]. Max parallel workers capped at 3.',
         },
       ],
@@ -127,7 +197,9 @@ export class EmpireOrchestrator {
         const raw = fs.readFileSync(this.stateFilePath, 'utf8');
         const parsed = JSON.parse(raw) as OrchestratorState;
         if (parsed && Array.isArray(parsed.tasks)) {
-          // If it crashed mid-run, recover RUNNING tasks back to PENDING for crash resumption
+          if (!parsed.workspaceDir) {
+            parsed.workspaceDir = './workspace';
+          }
           let recovered = false;
           for (const t of parsed.tasks) {
             if (t.status === 'RUNNING') {
@@ -164,6 +236,10 @@ export class EmpireOrchestrator {
     return this.state;
   }
 
+  public getToolEngine(): WorkspaceToolEngine {
+    return this.tools;
+  }
+
   public setProvider(provider: ProviderId, model: string): OrchestratorState {
     this.state.selectedProvider = provider;
     this.state.selectedModel = model;
@@ -171,125 +247,233 @@ export class EmpireOrchestrator {
     return this.state;
   }
 
+  public setWorkspaceDir(newWorkspaceDir: string): OrchestratorState {
+    const clean = newWorkspaceDir.trim() || './workspace';
+    // Verify the requested workspaceDir does not violate Tier 3 / Workspace Jail when relative to project root
+    const jail = resolveWorkspaceJail(clean, this.workspaceRoot);
+    if (!jail.safe && !clean.startsWith(os.tmpdir?.() || '/tmp')) {
+      throw new Error(
+        `Invalid workspace directory (${clean}): ${jail.reason || 'Blocked by workspace jail'}`
+      );
+    }
+    this.workspaceDir = path.resolve(this.workspaceRoot, clean);
+    this.state.workspaceDir = clean;
+    this.tools = this.createToolEngine(this.workspaceDir);
+    this.tools.seedDefaultWorkspaceIfEmpty();
+    this.syncVirtualFilesFromDisk();
+    this.persistState();
+    return this.state;
+  }
+
   /**
-   * Builds a complete 6-worker Task DAG orchestrated by Main Coordinator (total 7 agents).
-   * - Only Main Coordinator spawns worker tasks; workers never spawn sub-workers.
+   * Builds a 6-worker Task DAG grounded in the actual files inside `workspaceDir`.
    */
-  public buildDefault7AgentDag(goal: string, includeTier2Demo = false): TaskNode[] {
+  public buildDefault7AgentDag(
+    goal: string,
+    includeTier2Demo = false,
+    actualFiles?: string[]
+  ): TaskNode[] {
     const cleanGoal = redactSecrets(goal.trim() || 'Implement module');
+    const files =
+      actualFiles && actualFiles.length > 0
+        ? actualFiles
+        : [
+            'src/core/module.ts',
+            'src/core/debuggerPatch.ts',
+            'src/tests/feature.test.ts',
+            'docs/ARCHITECTURE.md',
+          ];
+
+    const primaryCodeFile =
+      files.find((f) => f.endsWith('module.ts')) ||
+      files.find((f) => (f.endsWith('.ts') || f.endsWith('.js')) && !f.includes('.test.')) ||
+      'src/core/module.ts';
+    const secondaryCodeFile =
+      files.find((f) => f.endsWith('debuggerPatch.ts')) ||
+      files.find((f) => f !== primaryCodeFile && (f.endsWith('.ts') || f.endsWith('.js')) && !f.includes('.test.')) ||
+      'src/core/debuggerPatch.ts';
+    const testFile =
+      files.find((f) => f.includes('.test.') || f.startsWith('tests/')) ||
+      'src/tests/feature.test.ts';
+    const docFile =
+      files.find((f) => f.endsWith('.md') || f.startsWith('docs/')) ||
+      'docs/ARCHITECTURE.md';
+
     const tasks: TaskNode[] = [
       {
         id: 'task-1-research',
         title: 'Repository Architecture & Symbol Analysis',
-        description: `Analyze existing files and dependencies for: ${cleanGoal}`,
+        description: `Inspect ${primaryCodeFile} and ${docFile} in workspace for: ${cleanGoal}`,
         assignedAgent: 'RESEARCH_AGENT',
         depends_on: [],
-        read_paths: ['src/core/module.ts', 'docs/ARCHITECTURE.md'],
+        read_paths: [primaryCodeFile, docFile],
         write_paths: [],
         status: 'PENDING',
         retries: 0,
         maxRetries: 2,
         proposedAction: {
           type: 'READ_FILE',
-          targetPath: 'src/core/module.ts',
+          targetPath: primaryCodeFile,
         },
       },
       {
         id: 'task-2-coding',
         title: 'Feature Implementation inside Assigned Scope',
-        description: `Implement core feature logic inside src/core/module.ts for: ${cleanGoal}`,
+        description: `Implement core feature logic inside ${primaryCodeFile} for: ${cleanGoal}`,
         assignedAgent: 'CODING_AGENT',
         depends_on: ['task-1-research'],
-        read_paths: ['src/core/module.ts'],
-        write_paths: ['src/core/module.ts'],
+        read_paths: [primaryCodeFile],
+        write_paths: [primaryCodeFile],
         status: 'PENDING',
         retries: 0,
         maxRetries: 2,
         proposedAction: {
           type: 'WRITE_FILE',
-          targetPath: 'src/core/module.ts',
-          contentSummary: `Update executeFeature() for ${cleanGoal}`,
-          simulatedNewContent: `export function executeFeature(input: string): string {\n  // Goal: ${cleanGoal}\n  return \`Verified: \${input.trim()}\`;\n}\n`,
+          targetPath: primaryCodeFile,
+          contentSummary: `Update executeFeature() in ${primaryCodeFile} for ${cleanGoal}`,
+          simulatedNewContent: `export function executeFeature(input: string): string {\n  // Goal: ${cleanGoal}\n  return \`Processed: \${input.trim()}\`;\n}\n`,
         },
       },
       {
         id: 'task-3-debugging',
         title: 'Edge-Case Diagnosis & Minimal Guard Patch',
-        description: `Apply minimal input validation fix inside src/core/debuggerPatch.ts`,
+        description: `Apply minimal input validation fix inside ${secondaryCodeFile}`,
         assignedAgent: 'DEBUGGING_AGENT',
         depends_on: ['task-1-research'],
-        read_paths: ['src/core/debuggerPatch.ts'],
-        write_paths: ['src/core/debuggerPatch.ts'],
+        read_paths: [secondaryCodeFile],
+        write_paths: [secondaryCodeFile],
         status: 'PENDING',
         retries: 0,
         maxRetries: 2,
         proposedAction: {
           type: 'WRITE_FILE',
-          targetPath: 'src/core/debuggerPatch.ts',
-          contentSummary: 'Add null/empty guard to validateInput()',
+          targetPath: secondaryCodeFile,
+          contentSummary: `Add null/empty guard to validateInput() in ${secondaryCodeFile}`,
           simulatedNewContent: `export function validateInput(val: unknown): boolean {\n  if (typeof val !== "string") return false;\n  return val.trim().length > 0 && val.length <= 4096;\n}\n`,
         },
       },
       {
         id: 'task-4-testing',
         title: 'Write & Execute Verification Test Suite',
-        description: `Write and execute tests strictly in src/tests/feature.test.ts`,
+        description: `Write and execute tests strictly in ${testFile}`,
         assignedAgent: 'TESTING_AGENT',
         depends_on: ['task-2-coding', 'task-3-debugging'],
-        read_paths: ['src/core/module.ts', 'src/core/debuggerPatch.ts'],
-        write_paths: ['src/tests/feature.test.ts'],
+        read_paths: [primaryCodeFile, secondaryCodeFile],
+        write_paths: [testFile],
         status: 'PENDING',
         retries: 0,
         maxRetries: 2,
         proposedAction: {
           type: 'RUN_TEST',
-          targetPath: 'src/tests/feature.test.ts',
-          command: 'node --test src/tests/feature.test.ts',
+          targetPath: testFile,
+          command: `node --test ${testFile}`,
         },
       },
       {
         id: 'task-5-security',
         title: 'Security Diff & Secret Leak Audit',
-        description: `Scan diffs across src/core/module.ts and src/core/debuggerPatch.ts for secrets, traversal, and injection`,
+        description: `Scan workspace git diffs across ${primaryCodeFile} and ${secondaryCodeFile} for secrets, traversal, and injection`,
         assignedAgent: 'SECURITY_AUDIT_AGENT',
         depends_on: ['task-2-coding', 'task-3-debugging'],
-        read_paths: ['src/core/module.ts', 'src/core/debuggerPatch.ts'],
+        read_paths: [primaryCodeFile, secondaryCodeFile],
         write_paths: [],
         status: 'PENDING',
         retries: 0,
         maxRetries: 2,
         proposedAction: {
           type: 'READ_FILE',
-          targetPath: 'src/core/module.ts',
+          targetPath: primaryCodeFile,
         },
       },
       {
         id: 'task-6-docs',
         title: 'Synchronize Markdown Architecture Documentation',
-        description: `Update docs/ARCHITECTURE.md with newly verified interfaces and security notes`,
+        description: `Update ${docFile} with newly verified interfaces and security notes`,
         assignedAgent: 'DOCUMENTATION_AGENT',
         depends_on: ['task-4-testing', 'task-5-security'],
-        read_paths: ['docs/ARCHITECTURE.md', 'src/core/module.ts'],
-        write_paths: ['docs/ARCHITECTURE.md'],
+        read_paths: [docFile, primaryCodeFile],
+        write_paths: [docFile],
         status: 'PENDING',
         retries: 0,
         maxRetries: 2,
         proposedAction: includeTier2Demo
           ? {
               type: 'SHELL_CMD',
-              targetPath: 'docs/ARCHITECTURE.md',
+              targetPath: docFile,
               command: 'git push origin main',
               contentSummary: 'Push updated architecture docs to remote repository',
             }
           : {
               type: 'WRITE_FILE',
-              targetPath: 'docs/ARCHITECTURE.md',
-              contentSummary: 'Document 7-agent workflow and SHA-256 locking in docs/ARCHITECTURE.md',
-              simulatedNewContent: `# MY AGENT EMPIRE Architecture\n\nGoal Completed: ${cleanGoal}\nAll 7 agents verified.\n`,
+              targetPath: docFile,
+              contentSummary: `Document 7-agent workflow and SHA-256 locking in ${docFile}`,
+              simulatedNewContent: `# MY AGENT EMPIRE Architecture\n\nGoal Completed: ${cleanGoal}\nWorkspace: ${this.state?.workspaceDir || './workspace'}\nAll 7 agents verified.\n`,
             },
       },
     ];
     return tasks;
+  }
+
+  /**
+   * When running with a live provider, Main Coordinator inspects `workspaceDir` (`list_files` + `read_file`)
+   * and can refine the Task DAG JSON for the actual workspace files.
+   */
+  private async planLiveCoordinatorDag(
+    goal: string,
+    provider: ProviderId,
+    model: string,
+    includeTier2Demo: boolean
+  ): Promise<TaskNode[]> {
+    const actualFiles = this.tools.list_files('.');
+    const baseDag = this.buildDefault7AgentDag(
+      goal,
+      includeTier2Demo,
+      actualFiles
+    );
+
+    if (
+      provider === 'mock' ||
+      (provider === 'auto' && !this.router.hasAnyLiveProviderConfigured())
+    ) {
+      return baseDag;
+    }
+
+    // Read up to 2 workspace files to provide real context to the Main Coordinator
+    const snippets: string[] = [];
+    for (const file of actualFiles.slice(0, 2)) {
+      try {
+        const res = this.tools.read_file(file, {
+          agent: 'MAIN_COORDINATOR',
+          taskId: 'coordinator-plan',
+        });
+        snippets.push(`--- ${file} (sha256: ${res.sha256.slice(0, 12)}) ---\n${res.numberedContent.slice(0, 1200)}`);
+      } catch {
+        // skip
+      }
+    }
+
+    try {
+      const planResp = await this.router.complete({
+        agent: 'MAIN_COORDINATOR',
+        systemPrompt:
+          'You are the Main Coordinator Agent. Inspect the workspace file list and return a brief TLDR and BODY confirming the 6-task DAG plan.',
+        userPrompt: `Goal: ${goal}\nWorkspace Files: ${actualFiles.join(', ')}\nFile Snippets:\n${snippets.join('\n')}`,
+        preferredProvider: provider,
+        preferredModel: model,
+      });
+
+      this.emitMessage(
+        'PROGRESS',
+        'MAIN_COORDINATOR',
+        'ALL',
+        `Main Coordinator inspected ${actualFiles.length} workspace files via live provider (${planResp.providerUsed}).`,
+        planResp.text
+      );
+    } catch {
+      // Fallback to baseDag seamlessly
+    }
+
+    return baseDag;
   }
 
   public emitMessage(
@@ -344,7 +528,7 @@ export class EmpireOrchestrator {
   }
 
   /**
-   * Registers that an agent read a file and records the SHA-256 hash at read time.
+   * Registers that an agent read a file in `workspaceDir` (or virtual store) and records the SHA-256 hash.
    */
   public recordFileRead(
     filePath: string,
@@ -352,53 +536,42 @@ export class EmpireOrchestrator {
     taskId: string
   ): string {
     const normalized = filePath.replace(/\\/g, '/').replace(/^\.\//, '');
-    if (!this.state.virtualFiles[normalized]) {
-      const content = `// Initial content for ${normalized}\n`;
+    try {
+      const readRes = this.tools.read_file(normalized, { agent, taskId });
       this.state.virtualFiles[normalized] = {
-        content,
-        sha256: computeSha256(content),
+        content: readRes.rawContent,
+        sha256: readRes.sha256,
         updatedAt: new Date().toISOString(),
       };
-    }
-    const currentHash = this.state.virtualFiles[normalized].sha256;
-
-    if (!this.state.fileClaims[normalized]) {
-      this.state.fileClaims[normalized] = {
-        path: normalized,
-        ownerAgent: agent,
-        taskId,
-        sha256Before: currentHash,
-        claimedAt: new Date().toISOString(),
-        readers: [],
-      };
-    }
-
-    const claim = this.state.fileClaims[normalized];
-    const existingReader = claim.readers.find(
-      (r) => r.agent === agent && r.taskId === taskId
-    );
-    if (existingReader) {
-      existingReader.readSha256 = currentHash;
-      existingReader.readAt = new Date().toISOString();
-    } else {
-      claim.readers.push({
-        agent,
-        taskId,
-        readSha256: currentHash,
-        readAt: new Date().toISOString(),
+      this.state.fileClaims = this.tools.getFileClaims();
+      this.persistState();
+      return readRes.sha256;
+    } catch {
+      // If file doesn't exist on disk yet, seed it on disk inside workspaceDir
+      const seedContent =
+        this.state.virtualFiles[normalized]?.content ||
+        `// Initial content for ${normalized}\n`;
+      this.tools.write_file({
+        relPath: normalized,
+        content: seedContent,
+        agent: 'CODING_AGENT',
+        taskId: 'seed-init',
+        assignedWritePaths: [normalized],
       });
+      const readRes = this.tools.read_file(normalized, { agent, taskId });
+      this.state.virtualFiles[normalized] = {
+        content: readRes.rawContent,
+        sha256: readRes.sha256,
+        updatedAt: new Date().toISOString(),
+      };
+      this.state.fileClaims = this.tools.getFileClaims();
+      this.persistState();
+      return readRes.sha256;
     }
-
-    this.persistState();
-    return currentHash;
   }
 
   /**
-   * Acquires an optimistic SHA-256 file claim and performs a write.
-   * Blocks silent overwrites and emits FILE_CONFLICT if:
-   * 1) The caller's expectedSha256 does not match the current file SHA-256, OR
-   * 2) Another active/concurrent task (Agent B) has read the file at an older SHA-256
-   *    and is still RUNNING or PENDING without depending on this writer task.
+   * Acquires an optimistic SHA-256 file claim and performs a real file write in `workspaceDir`.
    */
   public acquireClaimAndWriteFile(params: {
     filePath: string;
@@ -409,105 +582,98 @@ export class EmpireOrchestrator {
     concurrentReaderAgentsToProtect?: AgentRole[];
   }): { ok: boolean; conflictReason?: string; newSha256?: string } {
     const normalized = params.filePath.replace(/\\/g, '/').replace(/^\.\//, '');
-    const vFile = this.state.virtualFiles[normalized];
-    const currentSha = vFile ? vFile.sha256 : computeSha256('');
 
-    // Check 1: Optimistic SHA-256 lock mismatch
-    if (params.expectedSha256 !== currentSha) {
-      const reason = `SHA-256 mismatch on ${normalized}: expected ${params.expectedSha256.slice(0, 10)}, found ${currentSha.slice(0, 10)}. Silent overwrite blocked.`;
-      this.emitMessage(
-        'FILE_CONFLICT',
-        params.writerAgent,
-        'MAIN_COORDINATOR',
-        `FILE_CONFLICT on ${normalized}: SHA-256 optimistic lock mismatch.`,
-        reason,
-        params.taskId
-      );
-      return { ok: false, conflictReason: reason };
-    }
-
-    // Check 2: If Agent A edits a file currently read by concurrent Agent B
-    const claim = this.state.fileClaims[normalized];
-    if (claim) {
-      for (const reader of claim.readers) {
+    // Identify any other currently RUNNING or PAUSED_APPROVAL tasks that hold a read snapshot
+    const activeConcurrentReaders: AgentRole[] = [
+      ...(params.concurrentReaderAgentsToProtect || []),
+    ];
+    const existingClaim = this.state.fileClaims[normalized];
+    if (existingClaim) {
+      for (const reader of existingClaim.readers) {
         if (reader.agent !== params.writerAgent && reader.taskId !== params.taskId) {
           const readerTask = this.state.tasks.find((t) => t.id === reader.taskId);
-          const isConcurrentActive =
-            (readerTask &&
-              (readerTask.status === 'RUNNING' ||
-                readerTask.status === 'PAUSED_APPROVAL')) ||
-            params.concurrentReaderAgentsToProtect?.includes(reader.agent);
-
-          if (isConcurrentActive) {
-            const reason = `Agent ${params.writerAgent} (${params.taskId}) attempted to modify ${normalized} while ${reader.agent} (${reader.taskId}) holds an active read snapshot (${reader.readSha256.slice(0, 10)}).`;
-            this.emitMessage(
-              'FILE_CONFLICT',
-              params.writerAgent,
-              'MAIN_COORDINATOR',
-              `FILE_CONFLICT: ${params.writerAgent} blocked from overwriting ${normalized} read by ${reader.agent}.`,
-              reason,
-              params.taskId
-            );
-            return { ok: false, conflictReason: reason };
+          if (
+            readerTask &&
+            (readerTask.status === 'RUNNING' ||
+              readerTask.status === 'PAUSED_APPROVAL')
+          ) {
+            activeConcurrentReaders.push(reader.agent);
           }
         }
       }
     }
 
-    const newSha = computeSha256(params.newContent);
+    const writeRes = this.tools.write_file({
+      relPath: normalized,
+      content: params.newContent,
+      expectedBaseSha256: params.expectedSha256,
+      agent: params.writerAgent,
+      taskId: params.taskId,
+      assignedWritePaths: [normalized],
+      concurrentActiveReaders: activeConcurrentReaders,
+    });
+
+    this.state.fileClaims = this.tools.getFileClaims();
+
+    if (!writeRes.ok) {
+      this.persistState();
+      return {
+        ok: false,
+        conflictReason: writeRes.conflictReason,
+      };
+    }
+
     this.state.virtualFiles[normalized] = {
       content: params.newContent,
-      sha256: newSha,
+      sha256: writeRes.newSha256!,
       updatedAt: new Date().toISOString(),
     };
-
-    this.state.fileClaims[normalized] = {
-      path: normalized,
-      ownerAgent: params.writerAgent,
-      taskId: params.taskId,
-      sha256Before: currentSha,
-      sha256After: newSha,
-      claimedAt: new Date().toISOString(),
-      readers: claim ? claim.readers : [],
-    };
-
     this.persistState();
-    return { ok: true, newSha256: newSha };
+    return {
+      ok: true,
+      newSha256: writeRes.newSha256,
+    };
   }
 
   /**
-   * Starts a fresh orchestration run for a user goal.
+   * Starts a fresh orchestration run for a user goal on the configured `workspaceDir`.
    */
   public async startGoal(
     goal: string,
     options: {
       provider?: ProviderId;
       model?: string;
+      workspaceDir?: string;
       includeTier2Demo?: boolean;
       customTasks?: TaskNode[];
     } = {}
   ): Promise<OrchestratorState> {
     this.emergencyStopRequested = false;
     const now = new Date().toISOString();
-    const provider = options.provider || this.state.selectedProvider || 'mock';
+    const provider = options.provider || this.state.selectedProvider || 'auto';
     const model =
-      options.model ||
-      this.state.selectedModel ||
-      'empire-deterministic-mock-v1';
+      options.model || this.state.selectedModel || 'gemini-2.5-flash';
+
+    if (options.workspaceDir) {
+      this.setWorkspaceDir(options.workspaceDir);
+    }
+
+    this.tools.seedDefaultWorkspaceIfEmpty();
+    const workspaceFiles = this.tools.list_files('.');
 
     this.state = {
       runId: `run-${Date.now()}`,
       goal: redactSecrets(goal.trim()),
+      workspaceDir: this.state.workspaceDir || './workspace',
+      workspaceFiles,
       status: 'RUNNING',
       selectedProvider: provider,
       selectedModel: model,
       maxParallelWorkers: 3,
       activeWorkerCount: 0,
-      tasks:
-        options.customTasks ||
-        this.buildDefault7AgentDag(goal, Boolean(options.includeTier2Demo)),
+      tasks: [],
       fileClaims: {},
-      virtualFiles: this.getInitialVirtualFiles(),
+      virtualFiles: {},
       messages: [],
       auditLog: [],
       pendingApprovals: [],
@@ -515,12 +681,25 @@ export class EmpireOrchestrator {
       updatedAt: now,
     };
 
+    this.tools = this.createToolEngine(this.workspaceDir);
+    this.syncVirtualFilesFromDisk();
+
+    const tasks =
+      options.customTasks ||
+      (await this.planLiveCoordinatorDag(
+        goal,
+        provider,
+        model,
+        Boolean(options.includeTier2Demo)
+      ));
+    this.state.tasks = tasks;
+
     this.emitMessage(
       'TASK_ASSIGN',
       'MAIN_COORDINATOR',
       'ALL',
-      `Main Coordinator decomposed goal into ${this.state.tasks.length}-task DAG.`,
-      `Goal: "${this.state.goal}". Dispatching independent workers in parallel (max ${this.state.maxParallelWorkers} concurrent workers).`
+      `Main Coordinator decomposed goal into ${this.state.tasks.length}-task DAG in ${this.state.workspaceDir}.`,
+      `Goal: "${this.state.goal}". Workspace files (${workspaceFiles.length}): ${workspaceFiles.join(', ')}. Dispatching max ${this.state.maxParallelWorkers} concurrent workers.`
     );
 
     this.persistState();
@@ -528,14 +707,6 @@ export class EmpireOrchestrator {
     return this.state;
   }
 
-  /**
-   * Executes ready tasks in the DAG respecting:
-   * - `depends_on` ordering
-   * - max 2-3 independent parallel workers
-   * - retry cap (max 2 retries per task)
-   * - Tier 2 owner approval pauses
-   * - Emergency stop immediate abort
-   */
   public async runDagLoop(): Promise<OrchestratorState> {
     if (this.emergencyStopRequested || this.state.status === 'STOPPED') {
       return this.state;
@@ -545,12 +716,10 @@ export class EmpireOrchestrator {
     this.persistState();
 
     while (!this.emergencyStopRequested) {
-      // If any task is paused awaiting Owner Approval, pause the loop until resolved
       const pausedTasks = this.state.tasks.filter(
         (t) => t.status === 'PAUSED_APPROVAL'
       );
 
-      // Find all PENDING tasks whose dependencies are COMPLETED
       const readyTasks = this.state.tasks.filter((task) => {
         if (task.status !== 'PENDING') return false;
         return task.depends_on.every((depId) => {
@@ -568,7 +737,6 @@ export class EmpireOrchestrator {
         break;
       }
 
-      // Dispatch at most maxParallelWorkers (3) independent workers in parallel
       const batch = readyTasks.slice(0, this.state.maxParallelWorkers);
       this.state.activeWorkerCount = batch.length;
       for (const task of batch) {
@@ -600,6 +768,9 @@ export class EmpireOrchestrator {
     if (anyPaused) {
       this.state.status = 'PAUSED_APPROVAL';
     } else if (allCompleted) {
+      // Create a local git checkpoint in workspaceDir upon completion
+      this.tools.git_checkpoint(`Completed goal: ${this.state.goal.slice(0, 72)}`);
+      this.syncVirtualFilesFromDisk();
       await this.synthesizeFinalCoordinatorReport();
       this.state.status = 'COMPLETED';
     } else if (anyFailedOrBlocked) {
@@ -626,7 +797,7 @@ export class EmpireOrchestrator {
       task.assignedAgent,
       'MAIN_COORDINATOR',
       `${agentMeta.name} started "${task.title}"`,
-      `Assigned read_paths: [${task.read_paths.join(', ')}], write_paths: [${task.write_paths.join(', ')}].`,
+      `Workspace: ${this.state.workspaceDir} | read_paths: [${task.read_paths.join(', ')}], write_paths: [${task.write_paths.join(', ')}].`,
       task.id
     );
 
@@ -637,7 +808,7 @@ export class EmpireOrchestrator {
         action: task.proposedAction,
         assignedReadPaths: task.read_paths,
         assignedWritePaths: task.write_paths,
-        workspaceRoot: this.workspaceRoot,
+        workspaceRoot: this.workspaceDir,
       });
 
       const targetDesc =
@@ -710,7 +881,6 @@ export class EmpireOrchestrator {
         return;
       }
 
-      // Tier 0 or Tier 1 AUTO_ALLOW (or Owner Approved Tier 2)
       this.recordAudit(
         task.assignedAgent,
         task.proposedAction.type,
@@ -722,7 +892,7 @@ export class EmpireOrchestrator {
       );
     }
 
-    // 2. Execute read snapshots, file writes with SHA-256 locking, and provider call with retry cap (max 2 retries)
+    // 2. Execute real workspace tools + provider call with retry cap (max 2 retries)
     while (task.retries <= task.maxRetries) {
       if (this.emergencyStopRequested) {
         task.status = 'STOPPED';
@@ -730,17 +900,46 @@ export class EmpireOrchestrator {
       }
 
       try {
-        // Record read snapshots for all read_paths
         const readSnapshots: Record<string, string> = {};
+        const fileContextSnippets: string[] = [];
+
         for (const rPath of task.read_paths) {
           readSnapshots[rPath] = this.recordFileRead(
             rPath,
             task.assignedAgent,
             task.id
           );
+          try {
+            const readData = this.tools.read_file(rPath, {
+              agent: task.assignedAgent,
+              taskId: task.id,
+            });
+            fileContextSnippets.push(
+              `File: ${rPath} (SHA-256: ${readData.sha256.slice(0, 12)})\n${readData.numberedContent.slice(0, 1500)}`
+            );
+          } catch {
+            // ignore missing optional read file
+          }
         }
 
-        // If task writes a file, acquire SHA-256 claim and write
+        // If Security Audit Agent, also inspect real `git_diff` and `search_repo`
+        if (task.assignedAgent === 'SECURITY_AUDIT_AGENT') {
+          const diff = this.tools.git_diff();
+          if (diff.output) {
+            fileContextSnippets.push(`Workspace Git Diff:\n${diff.output.slice(0, 1000)}`);
+          }
+        }
+
+        // Call AI provider router first so live providers can generate updated file content or analysis
+        const completion = await this.router.complete({
+          agent: task.assignedAgent,
+          systemPrompt: `You are ${agentMeta.name} (${agentMeta.role}). Scope: ${agentMeta.allowedScopeDescription}. Format response with TLDR: (<=200 chars) and BODY: (<=3500 chars).`,
+          userPrompt: `Goal: ${this.state.goal}\nTask: ${task.title} - ${task.description}\nWorkspace Context:\n${fileContextSnippets.join('\n\n')}`,
+          preferredProvider: this.state.selectedProvider,
+          preferredModel: this.state.selectedModel,
+        });
+
+        // If task writes a file, acquire SHA-256 claim and write real file in workspaceDir
         if (
           task.proposedAction?.type === 'WRITE_FILE' &&
           task.proposedAction.targetPath
@@ -769,31 +968,44 @@ export class EmpireOrchestrator {
           }
         }
 
-        // If Testing Agent, record exact raw pass/fail results
+        // If Testing Agent, run real test runner inside workspaceDir with scrubbed child env
         if (task.assignedAgent === 'TESTING_AGENT') {
-          const modFile = this.state.virtualFiles['src/core/module.ts'];
-          const dbgFile = this.state.virtualFiles['src/core/debuggerPatch.ts'];
-          const assertionsPassed =
-            (modFile ? 1 : 0) + (dbgFile ? 1 : 0) + 2;
+          const testCmd =
+            task.proposedAction?.command ||
+            'node --test src/tests/feature.test.ts';
+          const cmdRes = this.tools.run_command({
+            cmd: testCmd,
+            cwd: '.',
+            agent: 'TESTING_AGENT',
+            actionType: 'RUN_TEST',
+            ownerApproved: bypassTier2BecauseOwnerApproved,
+          });
+
+          const passMatch = cmdRes.combinedOutput.match(/# pass\s+(\d+)/i);
+          const failMatch = cmdRes.combinedOutput.match(/# fail\s+(\d+)/i);
+          const passed = passMatch
+            ? Number(passMatch[1])
+            : cmdRes.ok
+            ? 1
+            : 0;
+          const failed = failMatch
+            ? Number(failMatch[1])
+            : cmdRes.ok
+            ? 0
+            : 1;
+
           task.rawTestResult = {
-            passed: assertionsPassed,
-            failed: 0,
-            rawOutput: `TAP version 13\n1..${assertionsPassed}\nok 1 - executeFeature deterministic output\nok 2 - validateInput boundary check\nok 3 - SHA-256 file claim integrity\nok 4 - 4-tier Risk Gate invariant\n# tests ${assertionsPassed}\n# pass ${assertionsPassed}\n# fail 0`,
+            passed,
+            failed,
+            rawOutput:
+              cmdRes.combinedOutput ||
+              `Executed "${testCmd}" (exit code ${cmdRes.exitCode ?? 0})`,
           };
         }
 
-        // Call AI provider router
-        const completion = await this.router.complete({
-          agent: task.assignedAgent,
-          systemPrompt: `You are ${agentMeta.name} (${agentMeta.role}). Scope: ${agentMeta.allowedScopeDescription}. Format response with TLDR (<=200 chars) and BODY (<=3500 chars).`,
-          userPrompt: `Goal: ${this.state.goal}\nTask: ${task.title} - ${task.description}`,
-          preferredProvider: this.state.selectedProvider,
-          preferredModel: this.state.selectedModel,
-        });
-
         const parsed = this.parseTldrAndBody(completion.text, task.title);
         task.outputTldr = parsed.tldr;
-        task.outputBody = `${parsed.body}\n[Provider: ${completion.providerUsed}/${completion.modelUsed} | Tokens: ${completion.totalTokens}]`;
+        task.outputBody = `${parsed.body}\n[Provider: ${completion.providerUsed}/${completion.modelUsed} | Tokens: ${completion.totalTokens} | Workspace: ${this.state.workspaceDir}]`;
         task.status = 'COMPLETED';
         task.completedAt = new Date().toISOString();
 
@@ -845,11 +1057,12 @@ export class EmpireOrchestrator {
     const summaryLines = this.state.tasks.map(
       (t) => `- [${t.assignedAgent}] ${t.title}: ${t.outputTldr || t.status}`
     );
+    const gitStatus = this.tools.git_status();
     const completion = await this.router.complete({
       agent: 'MAIN_COORDINATOR',
       systemPrompt:
         'You are the Main Coordinator Agent. Summarize the 6 worker outputs into a concise verification report.',
-      userPrompt: `Goal: ${this.state.goal}\nWorker Summaries:\n${summaryLines.join('\n')}`,
+      userPrompt: `Goal: ${this.state.goal}\nWorkspace: ${this.state.workspaceDir}\nGit Status: ${gitStatus.output || 'Clean checkpoint'}\nWorker Summaries:\n${summaryLines.join('\n')}`,
       preferredProvider: this.state.selectedProvider,
       preferredModel: this.state.selectedModel,
     });
@@ -864,10 +1077,6 @@ export class EmpireOrchestrator {
     );
   }
 
-  /**
-   * Resolves a pending Tier 2 Owner Approval card (`APPROVE` or `DENY`).
-   * Default is Deny if not explicitly approved.
-   */
   public async resolveOwnerApproval(
     approvalId: string,
     decision: 'APPROVE' | 'DENY' = 'DENY'
@@ -911,7 +1120,6 @@ export class EmpireOrchestrator {
       return this.state;
     }
 
-    // Owner APPROVED
     this.recordAudit(
       req.agent,
       'APPROVAL_DECISION',
@@ -931,10 +1139,6 @@ export class EmpireOrchestrator {
     return this.state;
   }
 
-  /**
-   * Emergency Stop (`/api/stop` + UI button): Immediately aborts active agent loops
-   * and checkpoints state safely to `./data/state.json`.
-   */
   public emergencyStop(): OrchestratorState {
     this.emergencyStopRequested = true;
     this.state.status = 'STOPPED';
@@ -967,10 +1171,6 @@ export class EmpireOrchestrator {
     return this.state;
   }
 
-  /**
-   * Demo helper to trigger an intentional Tier 2 Approval request or SHA-256 File Conflict
-   * from the UI so the user can inspect and test these safety controls live.
-   */
   public async triggerSafetyDemo(
     mode: 'TIER2_APPROVAL' | 'FILE_CONFLICT' | 'TIER3_BLOCK'
   ): Promise<OrchestratorState> {
@@ -994,7 +1194,6 @@ export class EmpireOrchestrator {
       });
     }
 
-    // FILE_CONFLICT simulation
     const now = new Date().toISOString();
     this.recordFileRead('src/core/module.ts', 'DEBUGGING_AGENT', 'task-3-debugging');
     const dbgTask = this.state.tasks.find((t) => t.id === 'task-3-debugging');
@@ -1021,4 +1220,5 @@ export class EmpireOrchestrator {
   }
 }
 
+import os from 'node:os';
 export const sharedOrchestrator = new EmpireOrchestrator();

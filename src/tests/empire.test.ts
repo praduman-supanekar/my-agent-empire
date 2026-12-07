@@ -15,6 +15,10 @@ import {
   EmpireOrchestrator,
   enforceCompactMessage,
 } from '../orchestrator/dagEngine';
+import {
+  createScrubbedChildEnv,
+  WorkspaceToolEngine,
+} from '../tools/workspaceTools';
 import { SEVEN_AGENTS } from '../types/empire';
 import type { TaskNode } from '../types/empire';
 
@@ -22,7 +26,6 @@ test('1. Strictly 7 canonical agents exist and Read-Only agents cannot mutate or
   const agentKeys = Object.keys(SEVEN_AGENTS);
   assert.equal(agentKeys.length, 7);
 
-  // Research Agent is strictly READ-ONLY
   const researchWrite = evaluateRiskGate({
     agent: 'RESEARCH_AGENT',
     action: { type: 'WRITE_FILE', targetPath: 'src/core/module.ts' },
@@ -32,7 +35,6 @@ test('1. Strictly 7 canonical agents exist and Read-Only agents cannot mutate or
   assert.equal(researchWrite.tier, 3);
   assert.equal(researchWrite.decision, 'HARD_BLOCK');
 
-  // Security Audit Agent is strictly READ-ONLY
   const securityShell = evaluateRiskGate({
     agent: 'SECURITY_AUDIT_AGENT',
     action: { type: 'SHELL_CMD', command: 'whoami' },
@@ -42,7 +44,6 @@ test('1. Strictly 7 canonical agents exist and Read-Only agents cannot mutate or
   assert.equal(securityShell.tier, 3);
   assert.equal(securityShell.decision, 'HARD_BLOCK');
 
-  // Documentation Agent cannot write TypeScript source files without Owner Approval
   const docWriteCode = evaluateRiskGate({
     agent: 'DOCUMENTATION_AGENT',
     action: { type: 'WRITE_FILE', targetPath: 'src/core/module.ts' },
@@ -56,21 +57,23 @@ test('1. Strictly 7 canonical agents exist and Read-Only agents cannot mutate or
 test('2. Task DAG dependency ordering, retry caps (max 2), and state.json crash persistence', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'empire-test-dag-'));
   const statePath = path.join(tmpDir, 'state.json');
+  const workspaceDir = path.join(tmpDir, 'ws');
 
   const orch = new EmpireOrchestrator({
     stateFilePath: statePath,
-    workspaceRoot: process.cwd(),
+    workspaceRoot: tmpDir,
+    workspaceDir,
   });
 
   const completedState = await orch.startGoal(
-    'Implement lightweight rate-limiter module'
+    'Implement lightweight rate-limiter module',
+    { provider: 'mock' }
   );
   assert.equal(completedState.status, 'COMPLETED');
   assert.equal(completedState.tasks.length, 6);
   assert.ok(completedState.finalReport && completedState.finalReport.length > 20);
   assert.ok(fs.existsSync(statePath), 'state.json must be persisted');
 
-  // Verify dependency ordering: task-1-research completed before task-2-coding
   const t1 = completedState.tasks.find((t) => t.id === 'task-1-research')!;
   const t6 = completedState.tasks.find((t) => t.id === 'task-6-docs')!;
   assert.equal(t1.status, 'COMPLETED');
@@ -78,6 +81,7 @@ test('2. Task DAG dependency ordering, retry caps (max 2), and state.json crash 
 
   // Verify retry cap enforcement (max 2 retries) when provider throws
   const failingRouter = {
+    hasAnyLiveProviderConfigured: () => false,
     complete: async () => {
       throw new Error('Simulated persistent provider outage');
     },
@@ -85,6 +89,8 @@ test('2. Task DAG dependency ordering, retry caps (max 2), and state.json crash 
 
   const retryOrch = new EmpireOrchestrator({
     stateFilePath: path.join(tmpDir, 'retry-state.json'),
+    workspaceRoot: tmpDir,
+    workspaceDir: path.join(tmpDir, 'retry-ws'),
     providerRouter: failingRouter,
   });
 
@@ -108,11 +114,12 @@ test('2. Task DAG dependency ordering, retry caps (max 2), and state.json crash 
   ];
 
   const retryState = await retryOrch.startGoal('Test retry cap', {
+    provider: 'mock',
     customTasks: singleTask,
   });
   assert.equal(retryState.status, 'FAILED');
   assert.equal(retryState.tasks[0].status, 'FAILED');
-  assert.equal(retryState.tasks[0].retries, 3); // initial attempt + 2 retries = 3 attempts total
+  assert.equal(retryState.tasks[0].retries, 3);
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
@@ -121,6 +128,8 @@ test('3. File conflict detection & SHA-256 optimistic locking blocks silent over
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'empire-test-lock-'));
   const orch = new EmpireOrchestrator({
     stateFilePath: path.join(tmpDir, 'state.json'),
+    workspaceRoot: tmpDir,
+    workspaceDir: path.join(tmpDir, 'ws'),
   });
 
   const sha1 = orch.recordFileRead(
@@ -130,7 +139,6 @@ test('3. File conflict detection & SHA-256 optimistic locking blocks silent over
   );
   assert.equal(sha1.length, 64);
 
-  // Valid write with matching SHA-256 succeeds
   const validWrite = orch.acquireClaimAndWriteFile({
     filePath: 'src/core/module.ts',
     writerAgent: 'CODING_AGENT',
@@ -141,12 +149,11 @@ test('3. File conflict detection & SHA-256 optimistic locking blocks silent over
   assert.equal(validWrite.ok, true);
   assert.notEqual(validWrite.newSha256, sha1);
 
-  // Stale SHA-256 write attempt is blocked and emits FILE_CONFLICT
   const staleWrite = orch.acquireClaimAndWriteFile({
     filePath: 'src/core/module.ts',
     writerAgent: 'DEBUGGING_AGENT',
     taskId: 'task-3-debugging',
-    expectedSha256: sha1, // stale hash!
+    expectedSha256: sha1,
     newContent: 'export const silentOverwrite = true;\n',
   });
   assert.equal(staleWrite.ok, false);
@@ -161,7 +168,6 @@ test('3. File conflict detection & SHA-256 optimistic locking blocks silent over
 });
 
 test('4. 4-Tier Risk Gate verifies Tier 3 hard-blocks and Tier 2 Owner Approval pauses', async () => {
-  // Tier 0: Read-only & safe test runner
   const t0 = evaluateRiskGate({
     agent: 'TESTING_AGENT',
     action: { type: 'RUN_TEST', command: 'node --test src/tests/empire.test.ts' },
@@ -171,7 +177,6 @@ test('4. 4-Tier Risk Gate verifies Tier 3 hard-blocks and Tier 2 Owner Approval 
   assert.equal(t0.tier, 0);
   assert.equal(t0.decision, 'AUTO_ALLOW');
 
-  // Tier 1: Reversible edit inside assigned write_paths
   const t1 = evaluateRiskGate({
     agent: 'CODING_AGENT',
     action: { type: 'WRITE_FILE', targetPath: 'src/core/module.ts' },
@@ -181,7 +186,6 @@ test('4. 4-Tier Risk Gate verifies Tier 3 hard-blocks and Tier 2 Owner Approval 
   assert.equal(t1.tier, 1);
   assert.equal(t1.decision, 'AUTO_ALLOW');
 
-  // Tier 2: Out-of-scope edit, file deletion, git push, package install, eval
   const t2OutScope = evaluateRiskGate({
     agent: 'CODING_AGENT',
     action: { type: 'WRITE_FILE', targetPath: 'server.ts' },
@@ -209,7 +213,6 @@ test('4. 4-Tier Risk Gate verifies Tier 3 hard-blocks and Tier 2 Owner Approval 
   assert.equal(t2GitReset.tier, 2);
   assert.equal(t2GitReset.decision, 'PAUSE_FOR_OWNER');
 
-  // Tier 3: Catastrophic targets (/, $HOME, ~/.ssh, ~/.termux, ~/.bashrc, ~/storage, .env)
   const catastrophicTargets = [
     '/',
     '$HOME/.bashrc',
@@ -233,13 +236,15 @@ test('4. 4-Tier Risk Gate verifies Tier 3 hard-blocks and Tier 2 Owner Approval 
     assert.equal(res.decision, 'HARD_BLOCK', `Target ${target} must HARD_BLOCK`);
   }
 
-  // Verify Orchestrator pauses on Tier 2 and supports Approve / Deny resolution
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'empire-test-t2-'));
   const orch = new EmpireOrchestrator({
     stateFilePath: path.join(tmpDir, 'state.json'),
+    workspaceRoot: tmpDir,
+    workspaceDir: path.join(tmpDir, 'ws'),
   });
 
   const pausedState = await orch.startGoal('Goal with Tier 2 git push', {
+    provider: 'mock',
     includeTier2Demo: true,
   });
   assert.equal(pausedState.status, 'PAUSED_APPROVAL');
@@ -252,8 +257,62 @@ test('4. 4-Tier Risk Gate verifies Tier 3 hard-blocks and Tier 2 Owner Approval 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-test('5. Provider router failover on simulated HTTP 429 and 5xx errors', async () => {
+test('5. Provider router live request shaping (Gemini/Groq/OpenRouter/GitHub) and 429/5xx failover', async () => {
   const router = new ProviderRouter();
+
+  // Verify live HTTP request shaping for Gemini v1beta
+  const geminiShaped = router.shapeHttpRequest(
+    'gemini',
+    'gemini-2.5-flash',
+    'System prompt',
+    'User goal',
+    'test-gemini-key'
+  );
+  assert.equal(
+    geminiShaped.url,
+    'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent'
+  );
+  assert.equal(geminiShaped.headers['x-goog-api-key'], 'test-gemini-key');
+
+  // Verify live HTTP request shaping for Groq, OpenRouter Free, and GitHub Models
+  const groqShaped = router.shapeHttpRequest(
+    'groq',
+    'llama-3.3-70b-versatile',
+    'Sys',
+    'Usr',
+    'test-groq-key'
+  );
+  assert.equal(
+    groqShaped.url,
+    'https://api.groq.com/openai/v1/chat/completions'
+  );
+  assert.equal(groqShaped.headers.Authorization, 'Bearer test-groq-key');
+
+  const openRouterShaped = router.shapeHttpRequest(
+    'openrouter',
+    'meta-llama/llama-3.3-70b-instruct:free',
+    'Sys',
+    'Usr',
+    'test-or-key'
+  );
+  assert.equal(
+    openRouterShaped.url,
+    'https://openrouter.ai/api/v1/chat/completions'
+  );
+
+  const githubShaped = router.shapeHttpRequest(
+    'github',
+    'gpt-4o-mini',
+    'Sys',
+    'Usr',
+    'test-gh-key'
+  );
+  assert.equal(
+    githubShaped.url,
+    'https://models.inference.ai.azure.com/chat/completions'
+  );
+
+  // Verify automatic failover on simulated HTTP 429 and 5xx errors
   router.simulateError('gemini', 429);
   router.simulateError('groq', 500);
   router.simulateError('openrouter', 503);
@@ -284,18 +343,102 @@ test('6. Secret redaction, compact message limits, and workspace path-traversal 
   assert.equal(clean.includes('ghp_'), false);
   assert.equal(clean.includes('[REDACTED_SECRET]'), true);
 
-  // Compact message summary caps: tldr <= 200 chars, body <= 3500 chars
   const longTldr = 'A'.repeat(300);
   const longBody = 'B'.repeat(4000);
   const compact = enforceCompactMessage(longTldr, longBody);
   assert.ok(compact.tldr.length <= 200);
   assert.ok(compact.body.length <= 3500);
 
-  // Path traversal blocking
   const escapeAttempt = resolveWorkspaceJail('../outside.txt', process.cwd());
   assert.equal(escapeAttempt.safe, false);
 
   const validInside = resolveWorkspaceJail('src/App.tsx', process.cwd());
   assert.equal(validInside.safe, true);
   assert.equal(isPathInScope('docs/guide/intro.md', ['docs/**']), true);
+});
+
+test('7. Real WorkspaceToolEngine (os.tmpdir): write_file/read_file SHA-256 locking, traversal block, and child env API key scrubbing', () => {
+  const tmpWorkspace = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'empire-real-tools-')
+  );
+  const conflictEvents: string[] = [];
+
+  const engine = new WorkspaceToolEngine({
+    workspaceDir: tmpWorkspace,
+    onFileConflict: (relPath, _agent, _taskId, reason) => {
+      conflictEvents.push(`${relPath}:${reason}`);
+    },
+  });
+
+  // 1. Real write_file and read_file with line numbers & SHA-256 tracking
+  const initialWrite = engine.write_file({
+    relPath: 'src/rateLimiter.ts',
+    content: 'export const limit = 100;\nexport const windowMs = 60000;\n',
+    agent: 'CODING_AGENT',
+    taskId: 'task-2',
+    assignedWritePaths: ['src/**'],
+  });
+  assert.equal(initialWrite.ok, true);
+  assert.equal(initialWrite.newSha256?.length, 64);
+
+  const readRes = engine.read_file('src/rateLimiter.ts', {
+    agent: 'RESEARCH_AGENT',
+    taskId: 'task-1',
+  });
+  assert.equal(readRes.sha256, initialWrite.newSha256);
+  assert.ok(readRes.numberedContent.includes('1: export const limit = 100;'));
+
+  // 2. list_files & search_repo
+  const listed = engine.list_files('.');
+  assert.deepEqual(listed, ['src/rateLimiter.ts']);
+  const matches = engine.search_repo('windowMs');
+  assert.equal(matches.length, 1);
+  assert.equal(matches[0].file, 'src/rateLimiter.ts');
+  assert.equal(matches[0].line, 2);
+
+  // 3. Stale SHA-256 optimistic lock blocks overwrite and emits conflict
+  const staleWrite = engine.write_file({
+    relPath: 'src/rateLimiter.ts',
+    content: 'export const limit = 999;\n',
+    expectedBaseSha256: computeSha256('wrong base content'),
+    agent: 'DEBUGGING_AGENT',
+    taskId: 'task-3',
+    assignedWritePaths: ['src/**'],
+  });
+  assert.equal(staleWrite.ok, false);
+  assert.ok(staleWrite.conflictReason?.includes('SHA-256 mismatch'));
+  assert.equal(conflictEvents.length, 1);
+
+  // 4. Path-traversal and .env access hard-blocked by workspace jail
+  assert.throws(() => engine.read_file('../outside.txt'), /Workspace Jail Block/);
+  assert.throws(() => engine.read_file('.env'), /Workspace Jail Block/);
+
+  // 5. Child process env scrubbing removes GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, GITHUB_TOKEN
+  const fakeParentEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    GEMINI_API_KEY: 'secret_gemini_123',
+    GROQ_API_KEY: 'secret_groq_456',
+    OPENROUTER_API_KEY: 'secret_or_789',
+    GITHUB_TOKEN: 'secret_gh_000',
+    SAFE_VAR: 'visible_value',
+  };
+  const scrubbed = createScrubbedChildEnv(fakeParentEnv);
+  assert.equal(scrubbed.GEMINI_API_KEY, undefined);
+  assert.equal(scrubbed.GROQ_API_KEY, undefined);
+  assert.equal(scrubbed.OPENROUTER_API_KEY, undefined);
+  assert.equal(scrubbed.GITHUB_TOKEN, undefined);
+  assert.equal(scrubbed.SAFE_VAR, 'visible_value');
+
+  // Verify run_command enforces Risk Gate & runs with scrubbed environment
+  const tier2BlockedCmd = engine.run_command({
+    cmd: 'git push origin main',
+    agent: 'CODING_AGENT',
+  });
+  assert.equal(tier2BlockedCmd.status, 'PAUSED_APPROVAL');
+
+  // Local git checkpoint works inside isolated workspace
+  const checkpoint = engine.git_checkpoint('Initial workspace checkpoint');
+  assert.equal(checkpoint.ok, true);
+
+  fs.rmSync(tmpWorkspace, { recursive: true, force: true });
 });

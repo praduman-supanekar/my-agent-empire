@@ -4,8 +4,8 @@
  * Runs on Android Termux (ARM64, Node.js LTS) without opening a browser.
  *
  * Usage:
+ *   node cli.mjs --goal "<task>" --workspace <path> --provider <auto|gemini|groq|openrouter|mock>
  *   node cli.mjs --test
- *   node cli.mjs --goal "Implement token bucket rate limiter"
  *   node cli.mjs --status
  *   node cli.mjs --stop
  */
@@ -16,10 +16,18 @@ import path from 'node:path';
 
 const args = process.argv.slice(2);
 
+function getArgValue(flag, defaultValue) {
+  const idx = args.indexOf(flag);
+  if (idx !== -1 && args[idx + 1] && !args[idx + 1].startsWith('--')) {
+    return args[idx + 1];
+  }
+  return defaultValue;
+}
+
 function printBanner() {
   console.log('==============================================================');
   console.log(' MY AGENT EMPIRE — 7-Agent Coding Orchestrator (Termux CLI)');
-  console.log(' Cost Target: ₹0 Free-Tier First | Storage: ./data/state.json');
+  console.log(' Real Workspace Coding Mode | Cost Target: ₹0 Free-Tier First');
   console.log('==============================================================');
 }
 
@@ -41,11 +49,20 @@ printBanner();
 
 if (args.includes('--help') || args.includes('-h')) {
   console.log(`
-Commands:
-  node cli.mjs --goal "<your coding goal>"   Run 7-agent DAG headlessly using Mock/Free-tier router
-  node cli.mjs --test                        Run automated unit & security test suite
-  node cli.mjs --status                      Inspect persisted ./data/state.json summary
-  node cli.mjs --stop                        Trigger Emergency Stop and checkpoint state.json
+Usage:
+  node cli.mjs --goal "<task>" [--workspace <dir>] [--provider <auto|gemini|groq|openrouter|github|mock>] [--tier2-demo]
+  node cli.mjs --test
+  node cli.mjs --status
+  node cli.mjs --stop
+
+Options:
+  --goal <text>        Coding goal for the Main Coordinator Agent to decompose into a 7-agent DAG
+  --workspace <path>   Target workspace directory (default: ./workspace)
+  --provider <id>      AI provider router mode: auto | gemini | groq | openrouter | github | mock (default: auto)
+  --tier2-demo         Trigger a Tier 2 action to test interactive Termux [y/N] Owner Approval prompt
+  --test               Run automated unit & integration test suite
+  --status             Inspect persisted ./data/state.json summary
+  --stop               Trigger Emergency Stop and checkpoint state.json
 `);
   process.exit(0);
 }
@@ -62,6 +79,7 @@ if (args.includes('--status')) {
   }
   const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
   console.log(`Run ID:     ${state.runId}`);
+  console.log(`Workspace:  ${state.workspaceDir || './workspace'}`);
   console.log(`Goal:       ${state.goal}`);
   console.log(`Status:     ${state.status}`);
   console.log(`Provider:   ${state.selectedProvider} (${state.selectedModel})`);
@@ -72,25 +90,71 @@ if (args.includes('--status')) {
   process.exit(0);
 }
 
-const goalIdx = args.indexOf('--goal');
-const goal =
-  goalIdx !== -1 && args[goalIdx + 1]
-    ? args[goalIdx + 1]
-    : 'Build and verify modular authentication middleware for Termux runtime';
+const goal = getArgValue(
+  '--goal',
+  'Build and verify modular authentication middleware for Termux runtime'
+);
+const workspaceDir = getArgValue('--workspace', './workspace');
+const provider = getArgValue('--provider', 'auto');
+const includeTier2Demo = args.includes('--tier2-demo');
+const shouldStop = args.includes('--stop');
 
 const inlineRunner = `
+import readline from 'node:readline/promises';
+import { stdin as input, stdout as output } from 'node:process';
 import { EmpireOrchestrator } from './src/orchestrator/dagEngine';
 import { runDiagnosticSuite } from './src/diagnostics';
 
+async function promptOwnerApproval(req) {
+  console.log('\\n==============================================================');
+  console.log(' ⚠️  TIER 2 RISK GATE — OWNER APPROVAL REQUIRED (Default: Deny)');
+  console.log('==============================================================');
+  console.log('Task ID:  ', req.taskId);
+  console.log('Agent:    ', req.agent);
+  console.log('Tier:     ', req.evaluation.tierLabel);
+  console.log('Reason:   ', req.evaluation.reason);
+  console.log('Action:   ', req.action.type, req.action.command || req.action.targetPath || '');
+  if (!input.isTTY) {
+    console.log('Non-interactive terminal detected -> defaulting to DENY.');
+    return 'DENY';
+  }
+  const rl = readline.createInterface({ input, output });
+  try {
+    const answer = (await rl.question('Approve this Tier 2 action? [y/N]: ')).trim().toLowerCase();
+    return answer === 'y' || answer === 'yes' ? 'APPROVE' : 'DENY';
+  } finally {
+    rl.close();
+  }
+}
+
 async function main() {
-  const orch = new EmpireOrchestrator();
-  if (${JSON.stringify(args.includes('--stop'))}) {
+  const orch = new EmpireOrchestrator({ workspaceDir: ${JSON.stringify(workspaceDir)} });
+  if (${JSON.stringify(shouldStop)}) {
     const stopped = orch.emergencyStop();
     console.log('Emergency Stop executed. Status:', stopped.status);
     return;
   }
-  console.log('Executing Goal:', ${JSON.stringify(goal)});
-  const state = await orch.startGoal(${JSON.stringify(goal)});
+
+  console.log('Target Workspace:', ${JSON.stringify(workspaceDir)});
+  console.log('Provider Mode:   ', ${JSON.stringify(provider)});
+  console.log('Executing Goal:  ', ${JSON.stringify(goal)});
+
+  let state = await orch.startGoal(${JSON.stringify(goal)}, {
+    provider: ${JSON.stringify(provider)},
+    workspaceDir: ${JSON.stringify(workspaceDir)},
+    includeTier2Demo: ${JSON.stringify(includeTier2Demo)},
+  });
+
+  while (state.status === 'PAUSED_APPROVAL') {
+    const pending = state.pendingApprovals.filter((a) => a.status === 'PENDING');
+    if (pending.length === 0) break;
+    for (const req of pending) {
+      const decision = await promptOwnerApproval(req);
+      console.log('Owner Decision:', decision);
+      state = await orch.resolveOwnerApproval(req.id, decision);
+    }
+  }
+
   console.log('\\n--- DAG Execution Complete ---');
   console.log('Final Status:', state.status);
   for (const t of state.tasks) {

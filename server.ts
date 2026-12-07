@@ -26,6 +26,7 @@ async function startServer() {
       architecture: '1-Level Coordinator-to-Worker (Strictly 7 Agents)',
       agentCount: Object.keys(SEVEN_AGENTS).length,
       agents: Object.values(SEVEN_AGENTS),
+      workspaceDir: sharedOrchestrator.getState().workspaceDir,
       runtime: {
         nodeVersion: process.version,
         platform: process.platform,
@@ -65,27 +66,38 @@ async function startServer() {
     res.json({
       state: sharedOrchestrator.getState(),
       agents: Object.values(SEVEN_AGENTS),
-      providers: sharedProviderRouter.getProviderCatalog().map((p) => ({
-        id: p.id,
-        name: p.name,
-        defaultModel: p.defaultModel,
-        availableModels: p.availableModels,
-        configured: p.isConfigured(),
-        envKeyName: p.envKeyName,
-      })),
+      providers: [
+        {
+          id: 'auto',
+          name: 'Auto Free-Tier Failover (Gemini -> Groq -> OpenRouter -> GitHub -> Mock)',
+          defaultModel: 'gemini-2.5-flash',
+          availableModels: ['gemini-2.5-flash'],
+          configured: true,
+        },
+        ...sharedProviderRouter.getProviderCatalog().map((p) => ({
+          id: p.id,
+          name: p.name,
+          defaultModel: p.defaultModel,
+          availableModels: p.availableModels,
+          configured: p.isConfigured(),
+          envKeyName: p.envKeyName,
+        })),
+      ],
       providerMetrics: sharedProviderRouter.getMetrics(),
     });
   });
 
-  // 4. Start a New 7-Agent Orchestration Goal
+  // 4. Start a New 7-Agent Orchestration Goal in Target Workspace
   app.post('/api/orchestrate', async (req, res) => {
     try {
-      const { goal, provider, model, includeTier2Demo } = req.body as {
-        goal?: string;
-        provider?: ProviderId;
-        model?: string;
-        includeTier2Demo?: boolean;
-      };
+      const { goal, provider, model, workspaceDir, includeTier2Demo } =
+        req.body as {
+          goal?: string;
+          provider?: ProviderId;
+          model?: string;
+          workspaceDir?: string;
+          includeTier2Demo?: boolean;
+        };
 
       if (!goal || typeof goal !== 'string' || !goal.trim()) {
         res.status(400).json({ error: 'Goal description is required.' });
@@ -95,6 +107,7 @@ async function startServer() {
       const state = await sharedOrchestrator.startGoal(goal.trim(), {
         provider,
         model,
+        workspaceDir,
         includeTier2Demo: Boolean(includeTier2Demo),
       });
 
@@ -103,13 +116,13 @@ async function startServer() {
         providerMetrics: sharedProviderRouter.getMetrics(),
       });
     } catch (err: unknown) {
-      res.status(500).json({
+      res.status(400).json({
         error: err instanceof Error ? err.message : String(err),
       });
     }
   });
 
-  // 5. Select Provider / Model
+  // 5. Select Provider / Model or Update Workspace Path
   app.post('/api/provider', (req, res) => {
     const { provider, model } = req.body as {
       provider?: ProviderId;
@@ -124,6 +137,25 @@ async function startServer() {
       state,
       providerMetrics: sharedProviderRouter.getMetrics(),
     });
+  });
+
+  app.post('/api/workspace', (req, res) => {
+    try {
+      const { workspaceDir } = req.body as { workspaceDir?: string };
+      if (!workspaceDir || typeof workspaceDir !== 'string') {
+        res.status(400).json({ error: 'workspaceDir is required' });
+        return;
+      }
+      const state = sharedOrchestrator.setWorkspaceDir(workspaceDir);
+      res.json({
+        state,
+        files: sharedOrchestrator.getToolEngine().list_files('.'),
+      });
+    } catch (err: unknown) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
   });
 
   // 6. Simulate Provider Failover (429/503) for Live Verification

@@ -1,6 +1,7 @@
-import { GoogleGenAI } from '@google/genai';
 import type { AgentRole, ProviderId, ProviderUsageMetrics } from '../types/empire';
 import { redactSecrets } from '../security/riskGate';
+
+export type ConcreteProviderId = Exclude<ProviderId, 'auto'>;
 
 export interface ProviderRequest {
   agent: AgentRole;
@@ -11,7 +12,7 @@ export interface ProviderRequest {
 }
 
 export interface ProviderResponse {
-  providerUsed: ProviderId;
+  providerUsed: ConcreteProviderId;
   modelUsed: string;
   text: string;
   promptTokens: number;
@@ -22,7 +23,7 @@ export interface ProviderResponse {
 }
 
 export interface ProviderConfig {
-  id: ProviderId;
+  id: ConcreteProviderId;
   name: string;
   defaultModel: string;
   availableModels: string[];
@@ -31,13 +32,22 @@ export interface ProviderConfig {
   isConfigured: () => boolean;
 }
 
+export interface ShapedHttpCall {
+  provider: ConcreteProviderId;
+  url: string;
+  headers: Record<string, string>;
+  body: Record<string, unknown>;
+}
+
 const COOLDOWN_MS = 30_000;
 
 export class ProviderRouter {
-  private usage: Record<ProviderId, ProviderUsageMetrics>;
-  private simulatedErrorMap: Map<ProviderId, number> = new Map();
+  private usage: Record<ConcreteProviderId, ProviderUsageMetrics>;
+  private simulatedErrorMap: Map<ConcreteProviderId, number> = new Map();
+  private customFetch?: typeof fetch;
 
-  constructor() {
+  constructor(options?: { customFetch?: typeof fetch }) {
+    this.customFetch = options?.customFetch;
     this.usage = {
       mock: {
         provider: 'mock',
@@ -52,7 +62,7 @@ export class ProviderRouter {
       },
       gemini: {
         provider: 'gemini',
-        model: 'gemini-3.1-flash-lite',
+        model: 'gemini-2.5-flash',
         requests: 0,
         failures: 0,
         failovers: 0,
@@ -77,7 +87,7 @@ export class ProviderRouter {
       },
       openrouter: {
         provider: 'openrouter',
-        model: 'meta-llama/llama-3.2-3b-instruct:free',
+        model: 'meta-llama/llama-3.3-70b-instruct:free',
         requests: 0,
         failures: 0,
         failovers: 0,
@@ -106,7 +116,10 @@ export class ProviderRouter {
         promptTokens: 0,
         completionTokens: 0,
         totalTokens: 0,
-        configured: Boolean(process.env.LOCAL_LLM_URL),
+        configured: Boolean(
+          process.env.LOCAL_LLM_URL &&
+            process.env.LOCAL_LLM_ENABLED === 'true'
+        ),
       },
     };
   }
@@ -114,17 +127,15 @@ export class ProviderRouter {
   public getProviderCatalog(): ProviderConfig[] {
     return [
       {
-        id: 'mock',
-        name: 'Mock / Dry-Run Provider (₹0 Zero-Key Mode)',
-        defaultModel: 'empire-deterministic-mock-v1',
-        availableModels: ['empire-deterministic-mock-v1'],
-        isConfigured: () => true,
-      },
-      {
         id: 'gemini',
-        name: 'Google Gemini API (Free Tier)',
-        defaultModel: 'gemini-3.1-flash-lite',
-        availableModels: ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'],
+        name: 'Google Gemini API (generativelanguage.googleapis.com/v1beta)',
+        defaultModel: 'gemini-2.5-flash',
+        availableModels: [
+          'gemini-2.5-flash',
+          'gemini-3.1-flash-lite',
+          'gemini-4-hydrogen',
+        ],
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
         envKeyName: 'GEMINI_API_KEY',
         isConfigured: () =>
           Boolean(
@@ -134,7 +145,7 @@ export class ProviderRouter {
       },
       {
         id: 'groq',
-        name: 'Groq Cloud (OpenAI-Compatible Free Tier)',
+        name: 'Groq Cloud (api.groq.com/openai/v1/chat/completions)',
         defaultModel: 'llama-3.3-70b-versatile',
         availableModels: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'],
         baseUrl: 'https://api.groq.com/openai/v1',
@@ -143,9 +154,10 @@ export class ProviderRouter {
       },
       {
         id: 'openrouter',
-        name: 'OpenRouter (:free Models)',
-        defaultModel: 'meta-llama/llama-3.2-3b-instruct:free',
+        name: 'OpenRouter Free (openrouter.ai/api/v1/chat/completions)',
+        defaultModel: 'meta-llama/llama-3.3-70b-instruct:free',
         availableModels: [
+          'meta-llama/llama-3.3-70b-instruct:free',
           'meta-llama/llama-3.2-3b-instruct:free',
           'qwen/qwen-2.5-coder-32b-instruct:free',
         ],
@@ -155,7 +167,7 @@ export class ProviderRouter {
       },
       {
         id: 'github',
-        name: 'GitHub Models (Free Inference API)',
+        name: 'GitHub Models (models.inference.ai.azure.com/chat/completions)',
         defaultModel: 'gpt-4o-mini',
         availableModels: ['gpt-4o-mini', 'Phi-3.5-mini-instruct'],
         baseUrl: 'https://models.inference.ai.azure.com',
@@ -169,9 +181,26 @@ export class ProviderRouter {
         availableModels: ['local-gguf-q4_k_m'],
         baseUrl: process.env.LOCAL_LLM_URL || 'http://127.0.0.1:8080/v1',
         envKeyName: 'LOCAL_LLM_URL',
-        isConfigured: () => Boolean(process.env.LOCAL_LLM_URL),
+        isConfigured: () =>
+          Boolean(
+            process.env.LOCAL_LLM_URL &&
+              process.env.LOCAL_LLM_ENABLED === 'true'
+          ),
+      },
+      {
+        id: 'mock',
+        name: 'Mock / Dry-Run Provider (₹0 Zero-Key Fallback)',
+        defaultModel: 'empire-deterministic-mock-v1',
+        availableModels: ['empire-deterministic-mock-v1'],
+        isConfigured: () => true,
       },
     ];
+  }
+
+  public hasAnyLiveProviderConfigured(): boolean {
+    return this.getProviderCatalog().some(
+      (c) => c.id !== 'mock' && c.isConfigured()
+    );
   }
 
   public getMetrics(): ProviderUsageMetrics[] {
@@ -182,22 +211,21 @@ export class ProviderRouter {
     return Object.values(this.usage);
   }
 
-  /**
-   * Used by automated tests and diagnostics to simulate HTTP 429 or 503 on a provider
-   * and verify automatic cooldown + failover to the next available provider.
-   */
-  public simulateError(provider: ProviderId, statusCode: 429 | 500 | 503): void {
+  public simulateError(
+    provider: ConcreteProviderId,
+    statusCode: 429 | 500 | 503
+  ): void {
     this.simulatedErrorMap.set(provider, statusCode);
   }
 
   public clearSimulatedErrors(): void {
     this.simulatedErrorMap.clear();
-    for (const key of Object.keys(this.usage) as ProviderId[]) {
+    for (const key of Object.keys(this.usage) as ConcreteProviderId[]) {
       delete this.usage[key].cooldownUntil;
     }
   }
 
-  public isInCooldown(provider: ProviderId): boolean {
+  public isInCooldown(provider: ConcreteProviderId): boolean {
     const until = this.usage[provider]?.cooldownUntil;
     if (!until) return false;
     if (Date.now() >= until) {
@@ -207,27 +235,104 @@ export class ProviderRouter {
     return true;
   }
 
-  private putInCooldown(provider: ProviderId, errorMsg: string): void {
+  private putInCooldown(provider: ConcreteProviderId, errorMsg: string): void {
     this.usage[provider].failures += 1;
     this.usage[provider].cooldownUntil = Date.now() + COOLDOWN_MS;
     this.usage[provider].lastError = redactSecrets(errorMsg);
   }
 
-  public async complete(req: ProviderRequest): Promise<ProviderResponse> {
-    const preferred = req.preferredProvider || 'mock';
-    const candidateOrder: ProviderId[] = [preferred];
+  /**
+   * Pure deterministic helper that shapes the exact HTTP request (URL, headers, JSON body)
+   * for any live provider adapter so tests can verify request shaping without leaking keys.
+   */
+  public shapeHttpRequest(
+    providerId: ConcreteProviderId,
+    model: string,
+    systemPrompt: string,
+    userPrompt: string,
+    apiKeyOverride?: string
+  ): ShapedHttpCall {
+    const config = this.getProviderCatalog().find((c) => c.id === providerId)!;
 
-    const fallbackPriority: ProviderId[] = [
-      'gemini',
-      'groq',
-      'openrouter',
-      'github',
-      'local_llama',
-      'mock',
-    ];
-    for (const p of fallbackPriority) {
-      if (!candidateOrder.includes(p)) {
-        candidateOrder.push(p);
+    if (providerId === 'gemini') {
+      const apiKey = apiKeyOverride || process.env.GEMINI_API_KEY || '';
+      const base =
+        config.baseUrl || 'https://generativelanguage.googleapis.com/v1beta';
+      const url = `${base}/models/${encodeURIComponent(model)}:generateContent`;
+      return {
+        provider: 'gemini',
+        url,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+          'User-Agent': 'aistudio-build',
+        },
+        body: {
+          systemInstruction: {
+            parts: [{ text: systemPrompt }],
+          },
+          contents: [
+            {
+              role: 'user',
+              parts: [{ text: userPrompt }],
+            },
+          ],
+        },
+      };
+    }
+
+    const apiKeyMap: Record<string, string | undefined> = {
+      groq: apiKeyOverride || process.env.GROQ_API_KEY,
+      openrouter: apiKeyOverride || process.env.OPENROUTER_API_KEY,
+      github: apiKeyOverride || process.env.GITHUB_TOKEN,
+      local_llama: 'local-no-key-needed',
+    };
+
+    const apiKey = apiKeyMap[providerId] || '';
+    const baseUrl = (config.baseUrl || '').replace(/\/$/, '');
+    const url = baseUrl.endsWith('/chat/completions')
+      ? baseUrl
+      : `${baseUrl}/chat/completions`;
+
+    return {
+      provider: providerId,
+      url,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: {
+        model,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+      },
+    };
+  }
+
+  public async complete(req: ProviderRequest): Promise<ProviderResponse> {
+    const preferred = req.preferredProvider || 'auto';
+    const candidateOrder: ConcreteProviderId[] = [];
+
+    if (preferred === 'mock') {
+      candidateOrder.push('mock');
+    } else {
+      if (preferred !== 'auto') {
+        candidateOrder.push(preferred);
+      }
+      const livePriority: ConcreteProviderId[] = [
+        'gemini',
+        'groq',
+        'openrouter',
+        'github',
+        'local_llama',
+        'mock',
+      ];
+      for (const p of livePriority) {
+        if (!candidateOrder.includes(p)) {
+          candidateOrder.push(p);
+        }
       }
     }
 
@@ -238,7 +343,6 @@ export class ProviderRouter {
       const providerId = candidateOrder[i];
       const config = this.getProviderCatalog().find((c) => c.id === providerId)!;
 
-      // Skip unconfigured providers unless it's mock or explicitly simulated in test
       const hasSimulation = this.simulatedErrorMap.has(providerId);
       if (providerId !== 'mock' && !config.isConfigured() && !hasSimulation) {
         continue;
@@ -251,31 +355,39 @@ export class ProviderRouter {
       }
 
       const modelToUse =
-        i === 0 && req.preferredModel ? req.preferredModel : config.defaultModel;
+        i === 0 &&
+        req.preferredModel &&
+        req.preferredModel !== 'auto' &&
+        (providerId === 'mock' ||
+          req.preferredModel !== 'empire-deterministic-mock-v1')
+          ? req.preferredModel
+          : config.defaultModel;
 
       try {
         this.usage[providerId].requests += 1;
 
-        // Check if test simulated HTTP 429/5xx error on this provider
         if (this.simulatedErrorMap.has(providerId)) {
           const code = this.simulatedErrorMap.get(providerId)!;
           throw new Error(`HTTP ${code}: Simulated provider error on ${providerId}`);
         }
 
-        const resultText = await this.invokeProvider(
+        const result = await this.invokeProvider(
           providerId,
           modelToUse,
           req.agent,
           req.systemPrompt,
-          req.userPrompt,
-          config
+          req.userPrompt
         );
 
-        const promptTokens = Math.max(
-          12,
-          Math.ceil((req.systemPrompt.length + req.userPrompt.length) / 4)
-        );
-        const completionTokens = Math.max(10, Math.ceil(resultText.length / 4));
+        const promptTokens =
+          result.promptTokens ??
+          Math.max(
+            12,
+            Math.ceil((req.systemPrompt.length + req.userPrompt.length) / 4)
+          );
+        const completionTokens =
+          result.completionTokens ??
+          Math.max(10, Math.ceil(result.text.length / 4));
         const totalTokens = promptTokens + completionTokens;
 
         this.usage[providerId].model = modelToUse;
@@ -291,7 +403,7 @@ export class ProviderRouter {
         return {
           providerUsed: providerId,
           modelUsed: modelToUse,
-          text: redactSecrets(resultText),
+          text: redactSecrets(result.text),
           promptTokens,
           completionTokens,
           totalTokens,
@@ -306,7 +418,6 @@ export class ProviderRouter {
       }
     }
 
-    // Ultimate deterministic fallback to mock so execution never crashes
     const fallbackText = this.generateDeterministicMock(req.agent, req.userPrompt);
     return {
       providerUsed: 'mock',
@@ -321,71 +432,95 @@ export class ProviderRouter {
   }
 
   private async invokeProvider(
-    providerId: ProviderId,
+    providerId: ConcreteProviderId,
     model: string,
     agent: AgentRole,
     systemPrompt: string,
-    userPrompt: string,
-    config: ProviderConfig
-  ): Promise<string> {
+    userPrompt: string
+  ): Promise<{
+    text: string;
+    promptTokens?: number;
+    completionTokens?: number;
+  }> {
     if (providerId === 'mock') {
-      return this.generateDeterministicMock(agent, userPrompt);
+      return {
+        text: this.generateDeterministicMock(agent, userPrompt),
+      };
     }
 
+    const fetchFn = this.customFetch || globalThis.fetch;
+    const shaped = this.shapeHttpRequest(
+      providerId,
+      model,
+      systemPrompt,
+      userPrompt
+    );
+
     if (providerId === 'gemini') {
-      const apiKey = process.env.GEMINI_API_KEY;
+      const apiKey = shaped.headers['x-goog-api-key'];
       if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
         throw new Error('HTTP 401: GEMINI_API_KEY not configured');
       }
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: {
-          headers: {
-            'User-Agent': 'aistudio-build',
-          },
-        },
-      });
-      const response = await ai.models.generateContent({
-        model,
-        contents: userPrompt,
-        config: {
-          systemInstruction: systemPrompt,
-        },
-      });
-      return response.text || this.generateDeterministicMock(agent, userPrompt);
+
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 20_000);
+      try {
+        const res = await fetchFn(shaped.url, {
+          method: 'POST',
+          headers: shaped.headers,
+          body: JSON.stringify(shaped.body),
+          signal: controller.signal,
+        });
+
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+        }
+
+        const data = (await res.json()) as {
+          candidates?: Array<{
+            content?: { parts?: Array<{ text?: string }> };
+          }>;
+          usageMetadata?: {
+            promptTokenCount?: number;
+            candidatesTokenCount?: number;
+          };
+        };
+
+        const text =
+          data.candidates?.[0]?.content?.parts
+            ?.map((p) => p.text || '')
+            .join('') || '';
+        if (!text) {
+          throw new Error('HTTP 502: Empty Gemini response');
+        }
+
+        return {
+          text,
+          promptTokens: data.usageMetadata?.promptTokenCount,
+          completionTokens: data.usageMetadata?.candidatesTokenCount,
+        };
+      } finally {
+        clearTimeout(timeout);
+      }
     }
 
     // OpenAI-compatible free-tier providers: Groq, OpenRouter, GitHub Models, Local llama.cpp
-    const apiKeyMap: Record<string, string | undefined> = {
-      groq: process.env.GROQ_API_KEY,
-      openrouter: process.env.OPENROUTER_API_KEY,
-      github: process.env.GITHUB_TOKEN,
-      local_llama: 'local-no-key-needed',
-    };
-
-    const apiKey = apiKeyMap[providerId];
-    if (!apiKey && providerId !== 'local_llama') {
+    const authHeader = shaped.headers.Authorization || '';
+    if (
+      (!authHeader || authHeader === 'Bearer ') &&
+      providerId !== 'local_llama'
+    ) {
       throw new Error(`HTTP 401: Missing API key for ${providerId}`);
     }
 
-    const endpoint = `${(config.baseUrl || '').replace(/\/$/, '')}/chat/completions`;
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 12_000);
+    const timeout = setTimeout(() => controller.abort(), 20_000);
 
     try {
-      const res = await fetch(endpoint, {
+      const res = await fetchFn(shaped.url, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify({
-          model,
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt },
-          ],
-        }),
+        headers: shaped.headers,
+        body: JSON.stringify(shaped.body),
         signal: controller.signal,
       });
 
@@ -395,12 +530,20 @@ export class ProviderRouter {
 
       const data = (await res.json()) as {
         choices?: Array<{ message?: { content?: string } }>;
+        usage?: {
+          prompt_tokens?: number;
+          completion_tokens?: number;
+        };
       };
       const content = data.choices?.[0]?.message?.content;
       if (!content) {
         throw new Error('HTTP 502: Empty completion from OpenAI-compatible provider');
       }
-      return content;
+      return {
+        text: content,
+        promptTokens: data.usage?.prompt_tokens,
+        completionTokens: data.usage?.completion_tokens,
+      };
     } finally {
       clearTimeout(timeout);
     }

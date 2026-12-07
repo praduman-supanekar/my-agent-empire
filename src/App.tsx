@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { OctagonAlert, Play } from 'lucide-react';
+import { FolderGit2, OctagonAlert, Play } from 'lucide-react';
 import type {
   AgentMetadata,
   OrchestratorState,
@@ -25,6 +25,43 @@ type ActiveSection =
   | 'providers'
   | 'diagnostics';
 
+const PROVIDER_OPTIONS: Array<{
+  id: ProviderId;
+  label: string;
+  defaultModel: string;
+}> = [
+  {
+    id: 'auto',
+    label: 'Auto Free-Tier Failover (Live -> Mock)',
+    defaultModel: 'gemini-2.5-flash',
+  },
+  {
+    id: 'gemini',
+    label: 'Google Gemini (gemini-2.5-flash)',
+    defaultModel: 'gemini-2.5-flash',
+  },
+  {
+    id: 'groq',
+    label: 'Groq Cloud (llama-3.3-70b-versatile)',
+    defaultModel: 'llama-3.3-70b-versatile',
+  },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter Free (llama-3.3-70b:free)',
+    defaultModel: 'meta-llama/llama-3.3-70b-instruct:free',
+  },
+  {
+    id: 'github',
+    label: 'GitHub Models (gpt-4o-mini)',
+    defaultModel: 'gpt-4o-mini',
+  },
+  {
+    id: 'mock',
+    label: 'Mock / Dry-Run (Zero-Key Mode)',
+    defaultModel: 'empire-deterministic-mock-v1',
+  },
+];
+
 export default function App() {
   const [state, setState] = useState<OrchestratorState | null>(null);
   const [agents, setAgents] = useState<AgentMetadata[]>([]);
@@ -35,6 +72,8 @@ export default function App() {
   const [goalInput, setGoalInput] = useState(
     'Build and verify token-bucket rate limiter middleware with SHA-256 locking and security audit'
   );
+  const [workspaceInput, setWorkspaceInput] = useState('./workspace');
+  const [selectedProvider, setSelectedProvider] = useState<ProviderId>('auto');
   const [activeSection, setActiveSection] = useState<ActiveSection>('dag');
   const [isBusy, setIsBusy] = useState(false);
   const [diagReport, setDiagReport] = useState<SelfTestSuiteReport | null>(null);
@@ -52,6 +91,12 @@ export default function App() {
         providerMetrics: ProviderUsageMetrics[];
       };
       setState(data.state);
+      if (data.state.workspaceDir) {
+        setWorkspaceInput(data.state.workspaceDir);
+      }
+      if (data.state.selectedProvider) {
+        setSelectedProvider(data.state.selectedProvider);
+      }
       setAgents(data.agents);
       setProviders(data.providers);
       setProviderMetrics(data.providerMetrics);
@@ -78,19 +123,38 @@ export default function App() {
     handleRunDiagnostics();
   }, [fetchState, handleRunDiagnostics]);
 
+  const handleSelectProvider = async (provider: ProviderId, model: string) => {
+    setSelectedProvider(provider);
+    const res = await fetch('/api/provider', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider, model }),
+    });
+    const data = (await res.json()) as {
+      state: OrchestratorState;
+      providerMetrics: ProviderUsageMetrics[];
+    };
+    setState(data.state);
+    setProviderMetrics(data.providerMetrics);
+  };
+
   const handleDispatchGoal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!goalInput.trim()) return;
     setIsBusy(true);
     setErrorMsg(null);
+    const chosenOption =
+      PROVIDER_OPTIONS.find((p) => p.id === selectedProvider) ||
+      PROVIDER_OPTIONS[0];
     try {
       const res = await fetch('/api/orchestrate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           goal: goalInput.trim(),
-          provider: state?.selectedProvider || 'mock',
-          model: state?.selectedModel || 'empire-deterministic-mock-v1',
+          workspaceDir: workspaceInput.trim() || './workspace',
+          provider: selectedProvider,
+          model: chosenOption.defaultModel,
         }),
       });
       const data = (await res.json()) as {
@@ -157,20 +221,6 @@ export default function App() {
     }
   };
 
-  const handleSelectProvider = async (provider: ProviderId, model: string) => {
-    const res = await fetch('/api/provider', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ provider, model }),
-    });
-    const data = (await res.json()) as {
-      state: OrchestratorState;
-      providerMetrics: ProviderUsageMetrics[];
-    };
-    setState(data.state);
-    setProviderMetrics(data.providerMetrics);
-  };
-
   const handleSimulateFailover = async (): Promise<string> => {
     const res = await fetch('/api/provider/simulate-failover', {
       method: 'POST',
@@ -219,7 +269,9 @@ export default function App() {
               setActiveSection('dag');
             }}
             className={`hover:text-slate-100 transition-colors whitespace-nowrap shrink-0 ${
-              activeSection === 'dag' ? 'text-slate-100 underline underline-offset-4' : ''
+              activeSection === 'dag'
+                ? 'text-slate-100 underline underline-offset-4'
+                : ''
             }`}
           >
             Task DAG
@@ -231,7 +283,9 @@ export default function App() {
               setActiveSection('agents');
             }}
             className={`hover:text-slate-100 transition-colors whitespace-nowrap shrink-0 ${
-              activeSection === 'agents' ? 'text-slate-100 underline underline-offset-4' : ''
+              activeSection === 'agents'
+                ? 'text-slate-100 underline underline-offset-4'
+                : ''
             }`}
           >
             7 Agents
@@ -243,7 +297,9 @@ export default function App() {
               setActiveSection('bus');
             }}
             className={`hover:text-slate-100 transition-colors whitespace-nowrap shrink-0 ${
-              activeSection === 'bus' ? 'text-slate-100 underline underline-offset-4' : ''
+              activeSection === 'bus'
+                ? 'text-slate-100 underline underline-offset-4'
+                : ''
             }`}
           >
             Message Bus
@@ -255,7 +311,9 @@ export default function App() {
               setActiveSection('security');
             }}
             className={`hover:text-slate-100 transition-colors whitespace-nowrap shrink-0 ${
-              activeSection === 'security' ? 'text-slate-100 underline underline-offset-4' : ''
+              activeSection === 'security'
+                ? 'text-slate-100 underline underline-offset-4'
+                : ''
             }`}
           >
             Risk Gate
@@ -267,7 +325,9 @@ export default function App() {
               setActiveSection('diagnostics');
             }}
             className={`hover:text-slate-100 transition-colors whitespace-nowrap shrink-0 ${
-              activeSection === 'diagnostics' ? 'text-slate-100 underline underline-offset-4' : ''
+              activeSection === 'diagnostics'
+                ? 'text-slate-100 underline underline-offset-4'
+                : ''
             }`}
           >
             Diagnostics
@@ -289,7 +349,7 @@ export default function App() {
 
       {/* Main Content Container */}
       <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
-        {/* Goal Orchestration Control Bar */}
+        {/* Goal Orchestration & Real Workspace Control Bar */}
         <section
           aria-labelledby="orchestrator-control-heading"
           className="border border-slate-800 bg-slate-900 rounded-lg p-4 sm:p-5 space-y-4"
@@ -307,11 +367,12 @@ export default function App() {
                 <span>Status: {state?.status || 'READY'}</span>
                 <span aria-hidden="true">·</span>
                 <span>
-                  DAG: {completedTasksCount}/{totalTasksCount} Tasks
+                  Workspace: {state?.workspaceDir || './workspace'} (
+                  {state?.workspaceFiles?.length ?? 4} files)
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>
-                  Provider: {state?.selectedProvider || 'mock'} ({state?.selectedModel || 'empire-deterministic-mock-v1'})
+                  DAG: {completedTasksCount}/{totalTasksCount} Tasks
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>
@@ -324,31 +385,81 @@ export default function App() {
             </div>
           </div>
 
-          <form
-            onSubmit={handleDispatchGoal}
-            className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3"
-          >
-            <label htmlFor="goal-input" className="sr-only">
-              Coding Goal for Main Coordinator Agent
-            </label>
-            <input
-              id="goal-input"
-              type="text"
-              value={goalInput}
-              onChange={(e) => setGoalInput(e.target.value)}
-              placeholder="Enter coding goal for Main Coordinator Agent to decompose into a 7-agent Task DAG..."
-              className="flex-1 px-3.5 py-2.5 text-sm bg-slate-950 border border-slate-800 rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
-            />
-            <button
-              type="submit"
-              disabled={isBusy}
-              className="flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Play className="w-3.5 h-3.5 shrink-0" />
-              <span>
-                {isBusy ? 'Orchestrating DAG...' : 'Dispatch 7-Agent DAG'}
-              </span>
-            </button>
+          <form onSubmit={handleDispatchGoal} className="space-y-3">
+            {/* Workspace Path & Live Provider Selector Row */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor="workspace-dir-input"
+                  className="block text-xs font-medium text-slate-300 mb-1"
+                >
+                  Target Workspace Path (Jailed to Repository Root)
+                </label>
+                <div className="relative flex items-center">
+                  <FolderGit2 className="w-3.5 h-3.5 text-slate-400 absolute left-3 pointer-events-none" />
+                  <input
+                    id="workspace-dir-input"
+                    type="text"
+                    value={workspaceInput}
+                    onChange={(e) => setWorkspaceInput(e.target.value)}
+                    placeholder="./workspace"
+                    className="w-full pl-8 pr-3 py-2 text-xs font-mono bg-slate-950 border border-slate-800 rounded-lg text-slate-100 focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="provider-mode-select"
+                  className="block text-xs font-medium text-slate-300 mb-1"
+                >
+                  Live Provider Router (₹0 Free-Tier First)
+                </label>
+                <select
+                  id="provider-mode-select"
+                  value={selectedProvider}
+                  onChange={(e) => {
+                    const nextId = e.target.value as ProviderId;
+                    const opt =
+                      PROVIDER_OPTIONS.find((p) => p.id === nextId) ||
+                      PROVIDER_OPTIONS[0];
+                    handleSelectProvider(nextId, opt.defaultModel);
+                  }}
+                  className="w-full px-3 py-2 text-xs font-mono bg-slate-950 border border-slate-800 rounded-lg text-slate-100 focus:outline-none focus:border-blue-500"
+                >
+                  {PROVIDER_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Goal Input & Dispatch CTA Row */}
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+              <label htmlFor="goal-input" className="sr-only">
+                Coding Goal for Main Coordinator Agent
+              </label>
+              <input
+                id="goal-input"
+                type="text"
+                value={goalInput}
+                onChange={(e) => setGoalInput(e.target.value)}
+                placeholder="Enter coding goal for Main Coordinator Agent to decompose into a 7-agent Task DAG..."
+                className="flex-1 px-3.5 py-2.5 text-sm bg-slate-950 border border-slate-800 rounded-lg text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+              />
+              <button
+                type="submit"
+                disabled={isBusy}
+                className="flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-blue-600 rounded-lg hover:bg-blue-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {isBusy ? 'Orchestrating DAG...' : 'Dispatch 7-Agent DAG'}
+                </span>
+              </button>
+            </div>
           </form>
 
           {errorMsg && (
@@ -477,10 +588,8 @@ export default function App() {
           <ProviderRouterPanel
             providers={providers}
             metrics={providerMetrics}
-            selectedProvider={state?.selectedProvider || 'mock'}
-            selectedModel={
-              state?.selectedModel || 'empire-deterministic-mock-v1'
-            }
+            selectedProvider={state?.selectedProvider || 'auto'}
+            selectedModel={state?.selectedModel || 'gemini-2.5-flash'}
             onSelectProvider={handleSelectProvider}
             onSimulateFailover={handleSimulateFailover}
           />
@@ -498,7 +607,7 @@ export default function App() {
       {/* Clean Quiet Footer */}
       <footer className="border-t border-slate-900 px-4 sm:px-6 py-4 text-xs text-slate-500 flex flex-col sm:flex-row items-center justify-between gap-2">
         <div>
-          MY AGENT EMPIRE · 7-Agent Coordinator-to-Worker Architecture · Termux ARM64 Ready
+          MY AGENT EMPIRE · 7-Agent Coordinator-to-Worker Architecture · Real Workspace Mode
         </div>
         <div className="font-mono">
           State Persistence: ./data/state.json · Headless Entrypoint: node cli.mjs

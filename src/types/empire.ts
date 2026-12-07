@@ -201,6 +201,7 @@ export interface OwnerApprovalRequest {
 }
 
 export type ProviderId =
+  | 'auto'
   | 'mock'
   | 'gemini'
   | 'groq'
@@ -209,7 +210,7 @@ export type ProviderId =
   | 'local_llama';
 
 export interface ProviderUsageMetrics {
-  provider: ProviderId;
+  provider: Exclude<ProviderId, 'auto'>;
   model: string;
   requests: number;
   failures: number;
@@ -225,6 +226,8 @@ export interface ProviderUsageMetrics {
 export interface OrchestratorState {
   runId: string;
   goal: string;
+  workspaceDir: string;
+  workspaceFiles?: string[];
   status: 'IDLE' | 'RUNNING' | 'PAUSED_APPROVAL' | 'COMPLETED' | 'STOPPED' | 'FAILED';
   selectedProvider: ProviderId;
   selectedModel: string;
