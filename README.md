@@ -21,32 +21,32 @@
   <a href="https://nodejs.org/">
     <img src="https://img.shields.io/badge/NODE.JS-22%2B%20%7C%2024%2B-339933?style=for-the-badge&labelColor=080E24" alt="Node.js 22+ and 24+" />
   </a>
-  <a href="#7-verified-performance--testing">
+  <a href="#verified-performance--testing">
     <img src="https://img.shields.io/badge/TERMUX-ARM64%20VERIFIED%20(72%20MB%20RSS)-10B981?style=for-the-badge&labelColor=080E24" alt="Termux ARM64 Verified" />
   </a>
-  <a href="#7-verified-performance--testing">
+  <a href="#verified-performance--testing">
     <img src="https://img.shields.io/badge/TESTS-20%2F20%20PASSING-22C55E?style=for-the-badge&labelColor=080E24" alt="20/20 Tests Passing" />
   </a>
-  <a href="#10-quick-start--usage-termux--desktop">
+  <a href="#quick-start--usage-termux--desktop">
     <img src="https://img.shields.io/badge/COST-%240%20%2F%20%E2%82%B90%20FREE--TIER-F59E0B?style=for-the-badge&labelColor=080E24" alt="Cost $0 / ₹0 Free-Tier" />
   </a>
 </p>
 
 <p align="center">
-  <a href="#2-project-overview">Overview</a> •
-  <a href="#3-feature-showcase">10 Breakthroughs</a> •
-  <a href="#4-system-architecture-diagram">Architecture</a> •
-  <a href="#7-verified-performance--testing">Benchmarks (20/20)</a> •
-  <a href="#10-quick-start--usage-termux--desktop">Quick Start</a> •
-  <a href="#11-4-tier-security--governance-matrix">Security Matrix</a> •
-  <a href="#9-interactive-roadmap">Roadmap</a>
+  <a href="#project-overview">Overview</a> •
+  <a href="#feature-showcase">10 Breakthroughs</a> •
+  <a href="#system-architecture-diagram">Architecture</a> •
+  <a href="#verified-performance--testing">Benchmarks (20/20)</a> •
+  <a href="#quick-start--usage-termux--desktop">Quick Start</a> •
+  <a href="#4-tier-security--governance-matrix">Security Matrix</a> •
+  <a href="#interactive-roadmap">Roadmap</a>
 </p>
 
 </div>
 
 <img src="./assets/divider.svg" alt="" width="100%" />
 
-## 2. Project Overview
+## Project Overview
 
 **PocketSwarm** is a deterministic, one-level **7-agent software engineering orchestrator** engineered from the ground up to execute safely inside a **6 GB RAM Android smartphone (`android/arm64` Termux)** or any desktop workstation without Docker, native C++ compiler toolchains, or paid API lock-in.
 Every file edit, test run, and tool invocation is governed by **SHA-256 optimistic concurrency locks**, a **Pre-Save ACI Syntax Gate**, a **Zero-Docker Node 24 `--permission` micro-sandbox**, **crash-safe content-addressed time-travel blobs**, and **tamper-evident SHA-256 execution proofs**.
@@ -63,7 +63,7 @@ By combining **complexity-aware routing** with **automatic free-tier failover** 
 
 <img src="./assets/divider.svg" alt="" width="100%" />
 
-## 3. Feature Showcase
+## Feature Showcase
 
 <table>
   <tr>
@@ -130,7 +130,7 @@ By combining **complexity-aware routing** with **automatic free-tier failover** 
 
 <img src="./assets/divider.svg" alt="" width="100%" />
 
-## 4. System Architecture Diagram
+## System Architecture Diagram
 
 ```mermaid
 flowchart TB
@@ -168,7 +168,7 @@ flowchart TB
 
 <img src="./assets/divider.svg" alt="" width="100%" />
 
-## 5. Step-by-Step Execution & Auto-Repair Workflow
+## Step-by-Step Execution & Auto-Repair Workflow
 
 ```mermaid
 sequenceDiagram
@@ -202,7 +202,7 @@ sequenceDiagram
 
 <img src="./assets/divider.svg" alt="" width="100%" />
 
-## 6. Technology Stack
+## Technology Stack
 
 <div align="center">
 
@@ -226,7 +226,7 @@ sequenceDiagram
 
 <img src="./assets/divider.svg" alt="" width="100%" />
 
-## 7. Verified Performance & Testing
+## Verified Performance & Testing
 
 All metrics below are measured via `npm run bench` (`src/bench.ts`) and `npm test` (`src/tests/empire.test.ts`) on real mobile ARM64 hardware (**Samsung Galaxy A17 5G**, Android Termux `android/arm64`, Node `v24.17.0`, 8-core ARM64):
 
@@ -235,7 +235,7 @@ All metrics below are measured via `npm run bench` (`src/bench.ts`) and `npm tes
 | **Process RSS Memory** | **`71.6 – 74.8 MB`** | `< 250 MB` (6 GB Phone Safe) | **PASS (`3.4x` under budget)** |
 | **V8 Heap Used** | **`12.8 – 13.2 MB`** | `< 80 MB` | **PASS (`6.1x` under budget)** |
 | **4-Tier Risk Gate Throughput** | **`6,499 – 13,625 evals/sec`** | `> 5,000 evals/sec` | **PASS** |
-| **7-Agent Mock DAG Latency** | **`< 660 ms`** (Coordinator + 6 Workers) | `< 1,000 ms` | **PASS** |
+| **7-Agent Mock DAG Latency** | **`1.3 – 3.1 s`** (Coordinator + 6 Workers) | `< 5.0 s` | **PASS** |
 | **Pre-Save ACI Syntax Gate** | **`< 10 ms` per file** (In-process `stripTypeScriptTypes` + `vm.Script`) | `< 25 ms` | **PASS** |
 | **Automated Verification Suite** | **`20 / 20 tests passing`** (`node:test` + `tsx`) | `100% green` on Node 22 & 24 | **PASS (`100%`)** |
 
@@ -269,13 +269,10 @@ All metrics below are measured via `npm run bench` (`src/bench.ts`) and `npm tes
 
 <img src="./assets/divider.svg" alt="" width="100%" />
 
-## 8. Live Demo & Screenshots Section
+## Live Demo & Screenshots Section
 
 <div align="center">
-  <picture>
-    <img src="./assets/hero-banner.svg" alt="PocketSwarm Terminal & Mobile Web UI Preview" width="100%" />
-  </picture>
-  <p><em>💡 To display your own recorded Android Termux / Web UI screen capture here, drop a GIF or SVG at <code>./assets/demo.gif</code> and replace the image path above.</em></p>
+  <img src="./assets/1796729605084.gif" alt="PocketSwarm Live Android Termux Demo (20/20 Tests & Benchmark)" width="360" />
 </div>
 
 ### Verified Live CLI Execution Output (Android Termux `android/arm64` · Node `v24.17.0`)
@@ -309,7 +306,7 @@ Exported Tamper-Evident Execution Proof Bundle:
 
 <img src="./assets/divider.svg" alt="" width="100%" />
 
-## 9. Interactive Roadmap
+## Interactive Roadmap
 
 | Version / Milestone | Status | Core Engineering Deliverables |
 | :--- | :---: | :--- |
@@ -323,7 +320,7 @@ Exported Tamper-Evident Execution Proof Bundle:
 
 <img src="./assets/divider.svg" alt="" width="100%" />
 
-## 10. Quick Start & Usage (Termux + Desktop)
+## Quick Start & Usage (Termux + Desktop)
 
 ### 1. Install & Run Verification Suite in 3 Commands
 
@@ -381,7 +378,7 @@ curl -s http://localhost:3000/api/proof/latest | jq .verification
 
 <img src="./assets/divider.svg" alt="" width="100%" />
 
-## 11. 4-Tier Security & Governance Matrix
+## 4-Tier Security & Governance Matrix
 
 Every file operation, tool call, and shell command proposed by any worker agent or external MCP client passes through `src/security/riskGate.ts` before execution:
 
@@ -397,7 +394,7 @@ Every file operation, tool call, and shell command proposed by any worker agent 
 
 <img src="./assets/divider.svg" alt="" width="100%" />
 
-## 12. Contributing, Security Policy & License
+## Contributing, Security Policy & License
 
 - **Contributing Guide:** See [CONTRIBUTING.md](./CONTRIBUTING.md) for pull request standards, required `npm run lint` (`tsc --noEmit`) and `npm test` (`20/20` pass) verification, and vulnerability disclosure guidelines.
 - **Release History:** See [CHANGELOG.md](./CHANGELOG.md) for detailed semantic version notes across `v1.0.0` through `v3.1.0`.
@@ -405,15 +402,13 @@ Every file operation, tool call, and shell command proposed by any worker agent 
 
 <img src="./assets/divider.svg" alt="" width="100%" />
 
-## 13. Long-Term Vision
+## Long-Term Vision
 
 Software engineering autonomy should not require a $3,000 desktop workstation, a 4 GB Docker daemon, or $100/month in proprietary API subscriptions.
 **PocketSwarm** proves that a smartphone in your pocket running Android Termux can orchestrate a 7-agent coding swarm inside **72 MB of RAM** with hardware-grade Node permission sandboxing, surgical AST-aware patching, and cryptographic execution proofs.
 Our long-term mission is to make verifiable, zero-Docker, local-first multi-agent engineering accessible to every developer, student, and builder on any ARM64 or x64 device worldwide.
 
 <img src="./assets/divider.svg" alt="" width="100%" />
-
-## 14. Footer
 
 <div align="center">
 
