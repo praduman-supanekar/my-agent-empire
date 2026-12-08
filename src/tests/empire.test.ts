@@ -43,6 +43,14 @@ import {
   buildA2AAgentCard,
   handleMcpJsonRpc,
 } from '../protocols/a2aAndMcp';
+import {
+  classifyTaskComplexity,
+  selectOptimalProviderRoute,
+} from '../providers/complexityRouter';
+import {
+  generateExecutionProof,
+  verifyExecutionProof,
+} from '../security/executionProof';
 import type { BusMessage } from '../types/empire';
 
 test('1. Strictly 7 canonical agents exist and Read-Only agents cannot mutate or run shell', () => {
@@ -1285,4 +1293,174 @@ test('18. Model Context Protocol (MCP) JSON-RPC 2.0 Bridge (handleMcpJsonRpc) ha
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('19. Hybrid Complexity-Aware Router (complexityRouter) classifies LOW/MEDIUM/HIGH tasks, routes LOW tasks to local/fast tier when configured, and escalates to HIGH tier when retryCount >= 1', () => {
+  // 1. LOW complexity: Documentation task with retryCount === 0
+  const lowTask = classifyTaskComplexity({
+    role: 'DOCUMENTATION_AGENT',
+    goal: 'Update README.md with CLI instructions',
+    writePaths: ['README.md'],
+    retryCount: 0,
+  });
+  assert.equal(lowTask.tier, 'LOW');
+
+  // When local SLM is available, LOW tier prefers local_llama -> gemini -> groq
+  const lowRouteWithLocal = selectOptimalProviderRoute('LOW', [
+    'local',
+    'gemini',
+    'groq',
+  ]);
+  assert.equal(lowRouteWithLocal.preferredProvider, 'local_llama');
+  assert.deepEqual(lowRouteWithLocal.fallbackChain, [
+    'local_llama',
+    'gemini',
+    'groq',
+  ]);
+
+  // When only free cloud keys are available, LOW tier prefers gemini-3.5-flash-lite -> groq
+  const lowRouteCloud = selectOptimalProviderRoute('LOW', ['gemini', 'groq']);
+  assert.equal(lowRouteCloud.preferredProvider, 'gemini');
+  assert.equal(lowRouteCloud.preferredModel, 'gemini-3.5-flash-lite');
+
+  // 2. MEDIUM complexity: standard single-file coding task with retryCount === 0
+  const mediumTask = classifyTaskComplexity({
+    role: 'CODING_AGENT',
+    goal: 'Implement calculator.js add and multiply functions',
+    writePaths: ['calculator.js'],
+    retryCount: 0,
+  });
+  assert.equal(mediumTask.tier, 'MEDIUM');
+  const mediumRoute = selectOptimalProviderRoute('MEDIUM', [
+    'gemini',
+    'groq',
+    'openrouter',
+  ]);
+  assert.equal(mediumRoute.preferredProvider, 'gemini');
+  assert.deepEqual(mediumRoute.fallbackChain, [
+    'gemini',
+    'groq',
+    'openrouter',
+  ]);
+
+  // 3. HIGH complexity: Main Coordinator DAG planning or retryCount >= 1 escalation
+  const coordTask = classifyTaskComplexity({
+    role: 'MAIN_COORDINATOR',
+    goal: 'Decompose multi-agent DAG',
+    retryCount: 0,
+  });
+  assert.equal(coordTask.tier, 'HIGH');
+
+  const escalatedDocTask = classifyTaskComplexity({
+    role: 'DOCUMENTATION_AGENT',
+    goal: 'Update README.md with CLI instructions',
+    writePaths: ['README.md'],
+    retryCount: 1,
+  });
+  assert.equal(escalatedDocTask.tier, 'HIGH');
+  assert.ok(escalatedDocTask.reason.includes('retryCount=1'));
+
+  const highRoute = selectOptimalProviderRoute('HIGH', ['groq', 'openrouter']);
+  assert.equal(highRoute.preferredProvider, 'groq');
+  assert.equal(highRoute.preferredModel, 'llama-3.3-70b-versatile');
+
+  // 4. Clean fallback to mock when zero live providers are configured
+  const mockFallbackRoute = selectOptimalProviderRoute('HIGH', []);
+  assert.equal(mockFallbackRoute.preferredProvider, 'mock');
+  assert.equal(mockFallbackRoute.preferredModel, 'empire-deterministic-mock-v1');
+});
+
+test('20. Tamper-Evident Execution Proof Bundle (generateExecutionProof & verifyExecutionProof) creates a valid SHA-256 hash-chained receipt and detects 1-byte tampering', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'empire-proof-test-'));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, 'calculator.js'),
+      'export function add(a, b) { return a + b; }\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'calculator.test.js'),
+      'import test from "node:test";\nimport assert from "node:assert/strict";\nimport { add } from "./calculator.js";\ntest("add", () => assert.equal(add(2, 3), 5));\n',
+      'utf8'
+    );
+
+    const proof = generateExecutionProof({
+      runId: 'run-proof-001',
+      goal: 'Create calculator.js and calculator.test.js',
+      workspaceDir: tmpDir,
+      tasks: [
+        {
+          id: 'task-1-research',
+          agent: 'RESEARCH_AGENT',
+          status: 'COMPLETED',
+          tldr: 'Inspected workspace symbols',
+        },
+        {
+          id: 'task-2-coding',
+          agent: 'CODING_AGENT',
+          status: 'COMPLETED',
+          tldr: 'Implemented calculator.js',
+        },
+        {
+          id: 'task-4-testing',
+          agent: 'TESTING_AGENT',
+          status: 'COMPLETED',
+          tldr: 'Verified calculator.test.js in sandbox',
+        },
+      ],
+      testSummary: {
+        passed: 1,
+        failed: 0,
+        exitCode: 0,
+        sandboxed: true,
+      },
+      securitySummary: {
+        tier3Blocked: 0,
+        tier2Approved: 0,
+        secretRedactions: 0,
+      },
+    });
+
+    assert.equal(proof.version, '3.0.0');
+    assert.equal(proof.files.length, 2);
+    assert.equal(proof.stepChain.length, 3);
+    assert.equal(proof.rootProofHash.length, 64);
+    assert.ok(
+      fs.existsSync(
+        path.join(tmpDir, '.pocket-swarm', 'proof-run-proof-001.json')
+      )
+    );
+
+    // 1. Untampered proof bundle passes verification
+    const validCheck = verifyExecutionProof(proof);
+    assert.equal(validCheck.valid, true);
+    assert.equal(validCheck.computedRootHash, proof.rootProofHash);
+
+    // 2. Tampering with testSummary.failed (e.g., changing failed count) invalidates rootProofHash
+    const tamperedTestProof = JSON.parse(JSON.stringify(proof));
+    tamperedTestProof.testSummary.failed = 1;
+    const tamperedTestCheck = verifyExecutionProof(tamperedTestProof);
+    assert.equal(tamperedTestCheck.valid, false);
+    assert.ok(
+      tamperedTestCheck.reason?.includes('Root proof hash mismatch')
+    );
+
+    // 3. Tampering with a file SHA-256 hash invalidates rootProofHash
+    const tamperedFileProof = JSON.parse(JSON.stringify(proof));
+    tamperedFileProof.files[0].sha256 = 'f'.repeat(64);
+    const tamperedFileCheck = verifyExecutionProof(tamperedFileProof);
+    assert.equal(tamperedFileCheck.valid, false);
+
+    // 4. Tampering with a step's tldr breaks the hash-chained step log
+    const tamperedStepProof = JSON.parse(JSON.stringify(proof));
+    tamperedStepProof.stepChain[1].tldr = 'Forged step summary';
+    const tamperedStepCheck = verifyExecutionProof(tamperedStepProof);
+    assert.equal(tamperedStepCheck.valid, false);
+    assert.ok(
+      tamperedStepCheck.reason?.includes('Tampered step hash at step 1')
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 

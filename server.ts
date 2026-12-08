@@ -16,6 +16,7 @@ import {
   handleMcpJsonRpc,
   type JsonRpcRequest,
 } from './src/protocols/a2aAndMcp';
+import { verifyExecutionProof } from './src/security/executionProof';
 
 try {
   const envFile = path.resolve(process.cwd(), '.env');
@@ -289,6 +290,22 @@ async function startServer() {
       sharedOrchestrator.getToolEngine()
     );
     res.json(rpcResponse);
+  });
+
+  // 12. Tamper-Evident Execution Proof Bundle Endpoint
+  app.get('/api/proof/latest', (_req, res) => {
+    try {
+      const proof = sharedOrchestrator.exportExecutionProof();
+      const verification = verifyExecutionProof(proof);
+      res.json({
+        proof,
+        verification,
+      });
+    } catch (err: unknown) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
   });
 
   // Vite middleware for development, static dist for production

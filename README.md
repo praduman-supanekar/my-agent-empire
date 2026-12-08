@@ -20,22 +20,22 @@
 
 ---
 
-## 6 Core v3.0 Engineering Breakthroughs
+## Core v3.0.0 Engineering Breakthroughs
 
-PocketSwarm v3.0 solves the biggest security, reliability, and resource bottlenecks in existing multi-agent coding tools:
+PocketSwarm v3.0 solves the biggest security, interoperability, routing, and verification challenges in multi-agent coding tools:
 
 1. **Zero-Docker Node Native Permission Micro-Sandbox (`src/security/nodeSandbox.ts`)**
    *Real OS/runtime isolation on Android Termux without Docker or root.* Auto-detects Node 24+ (`--permission`) and Node 20–23 (`--experimental-permission`) to execute untrusted generated test scripts inside a deny-by-default Node permission sandbox (`--allow-fs-read=<workspaceDir>` only, zero `--allow-child-process` or `--allow-worker`, and scrubbed child `process.env`). Any attempt by generated test code to read `$HOME`, `~/.ssh`, `~/.termux`, or files outside the workspace fails immediately with `ERR_ACCESS_DENIED`.
 2. **Linux Foundation A2A v1.0.0 Agent Card + Mini MCP Server Bridge (`src/protocols/a2aAndMcp.ts`)**
    *Zero-dependency open protocol interoperability.* Publishes a standards-compliant A2A v1.0.0 Agent Card at `GET /.well-known/agent-card.json` (plus `POST /api/a2a/tasks` for `tasks/send` and `tasks/get`) and an MCP JSON-RPC 2.0 tool server at `POST /api/mcp` and `node cli.mjs --mcp-stdio` exposing `repo_map`, `read_file`, `patch_file`, `snapshot_diff`, and `risk_check`.
-3. **Zero-Compile TS Symbol Repo-Map + Surgical `SEARCH/REPLACE` (`src/tools/repoMap.ts`, `src/tools/patchEngine.ts`)**
-   *Aider-inspired, zero native C++ `tree-sitter` builds.* Walks the workspace jail to extract JS/TS, Python, and Rust symbol signatures with line numbers, ranks files by cross-file reference frequency within a strict ~1,000-token budget, and applies exact or whitespace-normalized `SEARCH/REPLACE` patches while rejecting missing or ambiguous blocks cleanly.
-4. **Pre-Save ACI Syntax Gate (`src/tools/syntaxGate.ts`)**
-   *SWE-agent ACI-inspired.* Synchronously validates `.json` (`JSON.parse`) and `.js`/`.mjs`/`.cjs`/`.ts` syntax in `<10ms` before writing to disk. If an LLM proposes broken syntax, the write is rejected before touching disk so the original file remains 100% intact.
-5. **Crash-Safe SHA-256 Content-Addressed Blobs (`src/tools/snapshotStore.ts`)**
-   *Outperforms shadow-git trackers.* Never touches, renames, or locks the user's `.git` directory (avoiding `.git_disabled` / `index.lock` repo corruption) and works identically in non-Git folders. Deduplicates file blobs under `.pocket-swarm/snapshots/blobs/<sha256>` with atomic `steps.json` manifests for instant `--history`, `--diff`, and `--undo` time travel.
-6. **Closed-Loop Auto-Repair + Pi-Style Context Compaction (`src/orchestrator/autoRepair.ts`, `src/orchestrator/compaction.ts`)**
-   *Test fail -> Sandboxed surgical fix -> Re-test -> Auto-Rollback if worse.* `DEBUGGING_AGENT` captures a `pre-repair` snapshot before applying surgical fixes and automatically rolls back if test failures increase, while Pi-style token-budget compaction summarizes older turns into a `PROGRESS` entry without splitting `TASK_ASSIGN` / `RESULT` pairs.
+3. **Hybrid Complexity-Aware Router (`src/providers/complexityRouter.ts`)**
+   *Dynamic SLM-to-Frontier escalation.* Classifies each task into `LOW` (Documentation, simple single-file summary/edit), `MEDIUM` (standard single-file coding/testing), or `HIGH` (Coordinator DAG planning, Security Audit, multi-file debugging, or `retryCount >= 1` automatic escalation), routing `LOW` tasks to local SLMs (`local_llama`) / fast free tier (`gemini-3.5-flash-lite`) and escalating `HIGH` tasks to the strongest configured reasoning model.
+4. **Tamper-Evident Execution Proof Bundle (`src/security/executionProof.ts`)**
+   *Cryptographic SHA-256 hash-chained receipts (`--export-proof` / `--verify-proof`).* Using Node's built-in `node:crypto`, hashes all workspace files, builds a hash-chained step log (`stepHash = sha256(prevHash + canonicalJson(step))`), computes `rootProofHash`, and writes `<workspaceDir>/.pocket-swarm/proof-<runId>.json` atomically. Altering even 1 byte of the goal, file hash, or test pass/fail count after generation causes `verifyExecutionProof` to reject the bundle.
+5. **Zero-Compile TS Symbol Repo-Map, Surgical `SEARCH/REPLACE` & `<10ms` Pre-Save Syntax Gate (`src/tools/repoMap.ts`, `src/tools/patchEngine.ts`, `src/tools/syntaxGate.ts`)**
+   *Aider + SWE-agent ACI inspired.* Extracts JS/TS, Python, and Rust symbol signatures within a ~1,000-token budget, applies exact or whitespace-normalized `SEARCH/REPLACE` patches, and rejects broken syntax before touching disk.
+6. **Crash-Safe SHA-256 Blob Snapshots, Closed-Loop Auto-Repair & Pi-Style Context Compaction (`src/tools/snapshotStore.ts`, `src/orchestrator/autoRepair.ts`, `src/orchestrator/compaction.ts`)**
+   *Never touches `.git`.* Deduplicates file blobs under `.pocket-swarm/snapshots/blobs/<sha256>`, automatically rolls back bad debug repairs if test failures increase, and compacts older bus turns without splitting `TASK_ASSIGN` / `RESULT` pairs.
 
 ---
 
@@ -128,6 +128,10 @@ node cli.mjs \
 # Run PocketSwarm as a stdio MCP JSON-RPC 2.0 tool server
 node cli.mjs --mcp-stdio --workspace ./workspace/calculator
 
+# Export and verify a SHA-256 hash-chained Tamper-Evident Execution Proof Bundle
+node cli.mjs --export-proof --workspace ./workspace/calculator
+node cli.mjs --verify-proof ./workspace/calculator/.pocket-swarm/proof-latest.json
+
 # Inspect SHA-256 content-addressed snapshots for a workspace
 node cli.mjs --history --workspace ./workspace/calculator
 
@@ -199,7 +203,7 @@ Verified live on a **Samsung Galaxy A17 5G** (Android Termux `android/arm64`, No
 | **V8 Heap Used** | **`12.9 MB`** | `< 80 MB` |
 | **4-Tier Risk Gate Throughput** | **`16,000+ evals/sec`** | `> 10,000 evals/sec` |
 | **7-Agent Mock DAG Latency** | **`< 650 ms`** (6/6 worker tasks + Coordinator) | `< 1,000 ms` |
-| **Automated Test Suite** | **`18/18 tests passing`** (`node:test`) | `100% pass` |
+| **Automated Test Suite** | **`20/20 tests passing`** (`node:test`) | `100% pass` |
 | **Runtime Platform** | **`android/arm64` · Node `v24.17.0`** | Zero Docker / Native Node `--permission` |
 
 ---

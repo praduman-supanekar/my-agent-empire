@@ -28,6 +28,15 @@ import { generateRepoMap } from '../tools/repoMap';
 import { captureSnapshot } from '../tools/snapshotStore';
 import { runAutoRepairLoop } from './autoRepair';
 import { compactMessageHistory } from './compaction';
+import {
+  classifyTaskComplexity,
+  selectOptimalProviderRoute,
+} from '../providers/complexityRouter';
+import {
+  generateExecutionProof,
+  verifyExecutionProof,
+  type ExecutionProofBundle,
+} from '../security/executionProof';
 
 ensureEnvLoaded();
 
@@ -1022,12 +1031,67 @@ export class EmpireOrchestrator {
       this.syncVirtualFilesFromDisk();
       await this.synthesizeFinalCoordinatorReport();
       this.state.status = 'COMPLETED';
+      try {
+        const proof = this.exportExecutionProof();
+        this.state.latestProofHash = proof.rootProofHash;
+        this.state.latestProofPath = proof.proofFilePath;
+      } catch {
+        // Non-fatal if workspace is temporary or cleaned up
+      }
     } else if (anyFailedOrBlocked) {
       this.state.status = 'FAILED';
     }
 
     this.persistState();
     return this.state;
+  }
+
+  /**
+   * Generates and persists a SHA-256 hash-chained Tamper-Evident Execution Proof Bundle
+   * under `<workspaceDir>/.pocket-swarm/proof-<runId>.json`.
+   */
+  public exportExecutionProof(): ExecutionProofBundle {
+    const testingTask = this.state.tasks.find(
+      (t) => t.assignedAgent === 'TESTING_AGENT'
+    );
+    const tier3Blocked = this.state.auditLog.filter(
+      (a) => a.decision === 'HARD_BLOCK'
+    ).length;
+    const tier2Approved = this.state.auditLog.filter(
+      (a) => a.decision === 'OWNER_APPROVED'
+    ).length;
+    const secretRedactions = this.state.messages.filter((m) =>
+      m.body.includes('[REDACTED_SECRET]')
+    ).length;
+
+    const proof = generateExecutionProof({
+      runId: this.state.runId,
+      goal: this.state.goal,
+      workspaceDir: this.workspaceDir,
+      tasks: this.state.tasks.map((t) => ({
+        id: t.id,
+        agent: t.assignedAgent,
+        status: t.status,
+        tldr: t.outputTldr || t.title,
+        complexityTier: t.complexityTier,
+      })),
+      testSummary: {
+        passed: testingTask?.rawTestResult?.passed ?? 0,
+        failed: testingTask?.rawTestResult?.failed ?? 0,
+        exitCode: (testingTask?.rawTestResult?.failed ?? 0) === 0 ? 0 : 1,
+        sandboxed: true,
+      },
+      securitySummary: {
+        tier3Blocked,
+        tier2Approved,
+        secretRedactions,
+      },
+    });
+
+    this.state.latestProofHash = proof.rootProofHash;
+    this.state.latestProofPath = proof.proofFilePath;
+    this.persistState();
+    return proof;
   }
 
   private buildWorkerPrompt(
@@ -1356,13 +1420,38 @@ Respond ONLY with a valid JSON object matching this exact schema:
           currentFilesList
         );
 
+        const complexity = classifyTaskComplexity({
+          role: task.assignedAgent,
+          goal: `${this.state.goal} — ${task.description}`,
+          writePaths: task.write_paths,
+          retryCount: task.retries,
+        });
+        task.complexityTier = complexity.tier;
+
+        const availableCatalog = this.router
+          .getProviderCatalog()
+          .filter((c) => c.id !== 'mock')
+          .map((c) => ({ id: c.id, configured: c.isConfigured() }));
+        const optimalRoute = selectOptimalProviderRoute(
+          complexity.tier,
+          availableCatalog
+        );
+
         const completion = await this.router.complete({
           agent: task.assignedAgent,
           systemPrompt: promptCfg.systemPrompt,
           userPrompt: promptCfg.userPrompt,
-          preferredProvider: this.state.selectedProvider,
-          preferredModel: this.state.selectedModel,
+          preferredProvider:
+            this.state.selectedProvider === 'auto'
+              ? 'auto'
+              : this.state.selectedProvider,
+          preferredModel:
+            this.state.selectedProvider === 'auto'
+              ? optimalRoute.preferredModel
+              : this.state.selectedModel,
           expectJson: promptCfg.expectJson,
+          complexityTier: complexity.tier,
+          retryCount: task.retries,
         });
 
         // Update state's selectedModel to reflect the actual live model used

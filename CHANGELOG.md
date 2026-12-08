@@ -6,10 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [3.0.0] - 2026-12-08
 
-### Added (Zero-Docker Runtime Sandboxing & Open Agent Protocol Interoperability — A2A + MCP)
+### Added (Zero-Docker Runtime Sandboxing, A2A + MCP Protocol Interoperability, Hybrid Complexity Router & Tamper-Evident Execution Proofs)
 - **Zero-Docker Node Native Permission Micro-Sandbox (`src/security/nodeSandbox.ts`)**:
   - Auto-detects Node major version (`getNodePermissionFlag()`): uses `--permission` on Node >= 24 (Android Termux LTS) and `--experimental-permission` on Node 20–23.
-  - Executes untrusted generated JS/TS test scripts inside a deny-by-default Node permission sandbox (`--allow-fs-read=<resolvedWorkspaceDir>`, `--test-isolation=none`) with zero access to `$HOME`, `~/.ssh`, `~/.termux`, or files outside `workspaceDir` (`ERR_ACCESS_DENIED`), without granting `--allow-child-process` or `--allow-worker`.
+  - Executes untrusted generated JS/MJS test scripts inside a deny-by-default Node permission sandbox (`--allow-fs-read=<resolvedWorkspaceDir>`) with zero access to `$HOME`, `~/.ssh`, `~/.termux`, or files outside `workspaceDir` (`ERR_ACCESS_DENIED`), without granting `--allow-child-process` or `--allow-worker`.
   - Wired into `WorkspaceToolEngine.runSandboxedTest()`, `runAutoRepairLoop` (`src/orchestrator/autoRepair.ts`), and `TESTING_AGENT` (`src/orchestrator/dagEngine.ts`).
 - **Linux Foundation A2A v1.0.0 Agent Card & JSON-RPC Task Endpoint (`src/protocols/a2aAndMcp.ts`, `server.ts`)**:
   - Serves `GET /.well-known/agent-card.json` via `buildA2AAgentCard(baseUrl)` exposing `name: "PocketSwarm"`, `version: "3.0.0"`, `protocolVersion: "1.0.0"`, capabilities, and all 7 specialized agent skills.
@@ -17,6 +17,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Model Context Protocol (MCP) JSON-RPC 2.0 Server Bridge (`src/protocols/a2aAndMcp.ts`, `server.ts`, `cli.mjs`)**:
   - Implements `handleMcpJsonRpc(request, toolEngine)` supporting `initialize`, `tools/list` (`repo_map`, `read_file`, `patch_file`, `snapshot_diff`, `risk_check`), and `tools/call` guarded by the 4-Tier Blast-Radius Risk Gate and workspace jail.
   - Available over HTTP at `POST /api/mcp` and over stdio via `node cli.mjs --mcp-stdio [--workspace <dir>]`.
+- **Hybrid Complexity-Aware Router (`src/providers/complexityRouter.ts`)**:
+  - Exports `classifyTaskComplexity` (`LOW` | `MEDIUM` | `HIGH`) and `selectOptimalProviderRoute`: routes `LOW` tasks (Documentation, simple single-file summary/edit with `retryCount === 0`) to local SLM (`local_llama`) -> fast free tier (`gemini-3.5-flash-lite` -> `groq`); `MEDIUM` tasks to balanced free tier (`gemini` -> `groq` -> `openrouter`); and `HIGH` tasks (Main Coordinator DAG planning, Security Audit, multi-file debugging, or `retryCount >= 1` escalation) to the strongest configured provider.
+- **Tamper-Evident Execution Proof Bundle (`src/security/executionProof.ts`)**:
+  - Zero-dependency `node:crypto` SHA-256 hash-chained receipt (`generateExecutionProof` & `verifyExecutionProof`): hashes workspace files, builds a hash-chained step log (`stepHash = sha256(prevHash + canonicalJson(step))`), computes `rootProofHash`, and writes `<workspaceDir>/.pocket-swarm/proof-<runId>.json` atomically.
+  - CLI commands `node cli.mjs --export-proof --workspace <dir>` and `node cli.mjs --verify-proof <path>`, plus `GET /api/proof/latest` in `server.ts`.
 
 ## [2.0.0] - 2026-12-07
 

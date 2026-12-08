@@ -314,6 +314,50 @@ rl.on('line', (line) => {
   runViaTsx(['-e', inlineMcp]);
 }
 
+function runProofAction(action, wsDir, proofFile = '') {
+  const inlineProof = `
+import fs from 'node:fs';
+import path from 'node:path';
+import { EmpireOrchestrator } from './src/orchestrator/dagEngine';
+import { verifyExecutionProof } from './src/security/executionProof';
+
+const act = ${JSON.stringify(action)};
+const ws = ${JSON.stringify(wsDir)};
+const targetFile = ${JSON.stringify(proofFile)};
+
+if (act === 'export') {
+  const orch = new EmpireOrchestrator({ workspaceDir: ws });
+  const bundle = orch.exportExecutionProof();
+  const check = verifyExecutionProof(bundle);
+  console.log('Exported Tamper-Evident Execution Proof Bundle:');
+  console.log('  Run ID:          ', bundle.runId);
+  console.log('  Proof Path:      ', bundle.proofFilePath);
+  console.log('  Root Proof Hash: ', bundle.rootProofHash);
+  console.log('  Files Hashed:    ', bundle.files.length);
+  console.log('  Chained Steps:   ', bundle.stepChain.length);
+  console.log('  Self-Verified:   ', check.valid ? 'VALID (SHA-256 chain intact)' : 'INVALID: ' + check.reason);
+} else if (act === 'verify') {
+  const resolvedPath = path.resolve(process.cwd(), targetFile);
+  if (!fs.existsSync(resolvedPath)) {
+    console.error('Proof bundle file not found:', resolvedPath);
+    process.exit(1);
+  }
+  const bundle = JSON.parse(fs.readFileSync(resolvedPath, 'utf8'));
+  const check = verifyExecutionProof(bundle);
+  if (check.valid) {
+    console.log('✅ VALID Execution Proof Bundle');
+    console.log('  Run ID:          ', bundle.runId);
+    console.log('  Root Proof Hash: ', bundle.rootProofHash);
+    console.log('  Chained Steps:   ', bundle.stepChain.length);
+  } else {
+    console.error('❌ INVALID / TAMPERED Execution Proof Bundle:', check.reason);
+    process.exit(1);
+  }
+}
+`;
+  runViaTsx(['-e', inlineProof]);
+}
+
 const workspaceDir = getArgValue('--workspace', './workspace');
 
 if (args.includes('--mcp-stdio')) {
@@ -333,6 +377,8 @@ Usage:
   node cli.mjs                                           (Interactive 40-col Termux Menu)
   node cli.mjs --goal "<task>" [--workspace <dir>] [--provider <auto|gemini|groq|openrouter|github|mock>]
   node cli.mjs --mcp-stdio [--workspace <dir>]           (Run JSON-RPC 2.0 MCP Server over stdin/stdout)
+  node cli.mjs --export-proof [--workspace <dir>]        (Export SHA-256 hash-chained Execution Proof Bundle)
+  node cli.mjs --verify-proof <path>                     (Verify tamper-evident Execution Proof Bundle JSON)
   node cli.mjs --history [--workspace <dir>]             (List SHA-256 content-addressed snapshots)
   node cli.mjs --diff <stepId> [--workspace <dir>]       (Compare current workspace vs snapshot)
   node cli.mjs --undo <stepId> [--workspace <dir>]       (Time-travel restore workspace to stepId)
@@ -346,6 +392,8 @@ Options:
   --workspace <path>   Target workspace directory (default: ./workspace)
   --provider <id>      AI provider mode: auto | gemini | groq | openrouter | github | mock
   --mcp-stdio          Launch stdio JSON-RPC 2.0 Model Context Protocol (MCP) tool server
+  --export-proof       Generate and write <workspace>/.pocket-swarm/proof-<runId>.json
+  --verify-proof <p>   Recompute SHA-256 step chain & rootProofHash to detect any tampering
   --history            List captured SHA-256 snapshots in <workspace>/.pocket-swarm/snapshots
   --diff <stepId>      Show added, modified, and deleted files since <stepId>
   --undo <stepId>      Atomically restore workspace files to <stepId>
@@ -356,6 +404,19 @@ Options:
   --stop               Trigger Emergency Stop and checkpoint state.json
 `);
   process.exit(0);
+}
+
+if (args.includes('--export-proof')) {
+  runProofAction('export', workspaceDir);
+}
+
+if (args.includes('--verify-proof')) {
+  const proofPath = getArgValue('--verify-proof', '');
+  if (!proofPath) {
+    console.error('Error: --verify-proof requires a <path> argument.');
+    process.exit(1);
+  }
+  runProofAction('verify', workspaceDir, proofPath);
 }
 
 if (args.includes('--history')) {

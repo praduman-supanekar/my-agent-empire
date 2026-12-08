@@ -3,6 +3,11 @@ import path from 'node:path';
 import dotenv from 'dotenv';
 import type { AgentRole, ProviderId, ProviderUsageMetrics } from '../types/empire';
 import { redactSecrets } from '../security/riskGate';
+import {
+  classifyTaskComplexity,
+  selectOptimalProviderRoute,
+  type ComplexityTier,
+} from './complexityRouter';
 
 /**
  * Safely loads `.env` from the current working directory if present.
@@ -34,6 +39,8 @@ export interface ProviderRequest {
   preferredModel?: string;
   expectJson?: boolean;
   allowMockFallbackOnLiveFailure?: boolean;
+  complexityTier?: ComplexityTier;
+  retryCount?: number;
 }
 
 export interface ProviderResponse {
@@ -45,6 +52,7 @@ export interface ProviderResponse {
   totalTokens: number;
   failoverOccurred: boolean;
   failoverChain: string[];
+  complexityTier?: ComplexityTier;
 }
 
 export interface ProviderConfig {

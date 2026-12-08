@@ -129,6 +129,7 @@ export interface TaskNode {
   startedAt?: string;
   completedAt?: string;
   approvalRequestId?: string;
+  complexityTier?: 'LOW' | 'MEDIUM' | 'HIGH';
 }
 
 export interface FileClaim {
@@ -240,6 +241,8 @@ export interface OrchestratorState {
   auditLog: AuditLogEntry[];
   pendingApprovals: OwnerApprovalRequest[];
   finalReport?: string;
+  latestProofHash?: string;
+  latestProofPath?: string;
   createdAt: string;
   updatedAt: string;
 }
