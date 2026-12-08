@@ -4,6 +4,17 @@ All notable changes to **PocketSwarm** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-07
+
+### Added (Phase 2B — Crash-Safe Time-Travel Snapshots & Closed-Loop Auto-Repair)
+- **Crash-Safe SHA-256 Content-Addressed Snapshot Store (`src/tools/snapshotStore.ts`)**:
+  - Deduplicated file blob store under `<workspaceDir>/.pocket-swarm/snapshots/blobs/<sha256>` with atomic step manifests (`steps.json`).
+  - Zero shadow-git side effects: never touches, renames, or locks the user's `.git` directory and works identically in non-Git folders.
+  - Exported `captureSnapshot`, `listSnapshots`, `diffSnapshot`, and `restoreSnapshot` plus CLI commands (`--history`, `--diff <stepId>`, `--undo <stepId>`).
+- **Closed-Loop Auto-Repair Debugger (`src/orchestrator/autoRepair.ts`)**:
+  - Integrates `TESTING_AGENT` and `DEBUGGING_AGENT` to parse failing `node --test` output, capture a `pre-repair` snapshot before each attempt (max 2 cycles), apply surgical `SEARCH/REPLACE` patches guarded by `syntaxGate`, and re-run `node --test`.
+  - **Automatic Safety Rollback**: Automatically restores the pre-repair snapshot if a bad repair increases test failures or fails syntax validation.
+
 ## [1.1.0] - 2026-12-07
 
 ### Added (Phase 2A — Precision & Token-Saving Engine)

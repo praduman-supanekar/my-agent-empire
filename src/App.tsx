@@ -607,7 +607,7 @@ export default function App() {
       {/* Clean Quiet Footer */}
       <footer className="border-t border-slate-900 px-4 sm:px-6 py-4 text-xs text-slate-500 flex flex-col sm:flex-row items-center justify-between gap-2">
         <div>
-          PocketSwarm v1.0.0 · 7-Agent Coordinator-to-Worker Architecture · Real Workspace Mode
+          PocketSwarm v1.2.0 · 7-Agent Coordinator-to-Worker Architecture · Real Workspace Mode
         </div>
         <div className="font-mono">
           State Persistence: ./data/state.json · Headless Entrypoint: node cli.mjs

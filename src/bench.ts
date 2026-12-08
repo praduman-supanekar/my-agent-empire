@@ -116,9 +116,22 @@ export async function runPocketSwarmBenchmark(): Promise<BenchmarkMetrics> {
   };
 }
 
+function getPackageVersion(): string {
+  try {
+    const pkgPath = path.resolve(process.cwd(), 'package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {
+      version?: string;
+    };
+    return pkg.version || '1.2.0';
+  } catch {
+    return '1.2.0';
+  }
+}
+
 export function formatBenchmarkMarkdown(m: BenchmarkMetrics): string {
+  const version = getPackageVersion();
   return [
-    '### PocketSwarm v1.0.0 — Real Runtime Benchmark',
+    `### PocketSwarm v${version} — Real Runtime Benchmark`,
     '',
     `Measured live on \`${m.platform}/${m.arch}\` (Node \`${m.nodeVersion}\`, ${m.cpuCores} CPU cores):`,
     '',

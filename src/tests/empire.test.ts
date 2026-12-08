@@ -24,6 +24,13 @@ import type { TaskNode } from '../types/empire';
 import { generateRepoMap } from '../tools/repoMap';
 import { applySurgicalPatch } from '../tools/patchEngine';
 import { validateSyntaxBeforeSave } from '../tools/syntaxGate';
+import {
+  captureSnapshot,
+  diffSnapshot,
+  listSnapshots,
+  restoreSnapshot,
+} from '../tools/snapshotStore';
+import { runAutoRepairLoop } from '../orchestrator/autoRepair';
 
 test('1. Strictly 7 canonical agents exist and Read-Only agents cannot mutate or run shell', () => {
   const agentKeys = Object.keys(SEVEN_AGENTS);
@@ -773,6 +780,176 @@ test('11. ACI Pre-Save Syntax Gate blocks saving broken .js/.ts/.json syntax BEF
     const oneError = 'const a = 1;\nconst b = ;\n';
     const partialFixCheck = validateSyntaxBeforeSave('broken.js', oneError, twoErrors);
     assert.equal(partialFixCheck.valid, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('12. Crash-Safe SHA-256 Snapshot Store (snapshotStore) captures blobs without touching .git, computes diffs, and restores prior workspace state', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'empire-snapshots-'));
+  try {
+    // Create a non-Git workspace with two initial files
+    fs.mkdirSync(path.join(tmpDir, 'src'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, 'src/alpha.ts'),
+      'export const alpha = 1;\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'src/beta.ts'),
+      'export const beta = 2;\n',
+      'utf8'
+    );
+
+    const snap1 = captureSnapshot(tmpDir, {
+      label: 'baseline-step',
+      agent: 'CODING_AGENT',
+      taskId: 'task-2',
+    });
+    assert.ok(snap1.stepId.startsWith('step-0001-'));
+    assert.equal(snap1.fileCount, 2);
+    // Verify no .git directory was created or touched
+    assert.equal(fs.existsSync(path.join(tmpDir, '.git')), false);
+    assert.ok(
+      fs.existsSync(
+        path.join(tmpDir, '.pocket-swarm', 'snapshots', 'steps.json')
+      )
+    );
+
+    // Mutate workspace: modify alpha.ts, delete beta.ts, and add gamma.ts
+    fs.writeFileSync(
+      path.join(tmpDir, 'src/alpha.ts'),
+      'export const alpha = 999;\n',
+      'utf8'
+    );
+    fs.unlinkSync(path.join(tmpDir, 'src/beta.ts'));
+    fs.writeFileSync(
+      path.join(tmpDir, 'src/gamma.ts'),
+      'export const gamma = 3;\n',
+      'utf8'
+    );
+
+    const diff = diffSnapshot(tmpDir, snap1.stepId);
+    assert.deepEqual(diff.added, ['src/gamma.ts']);
+    assert.deepEqual(diff.modified, ['src/alpha.ts']);
+    assert.deepEqual(diff.deleted, ['src/beta.ts']);
+
+    const allSnaps = listSnapshots(tmpDir);
+    assert.equal(allSnaps.length, 1);
+
+    // Time-travel restore back to snap1
+    const restored = restoreSnapshot(tmpDir, snap1.stepId);
+    assert.deepEqual(restored.removedFiles, ['src/gamma.ts']);
+    assert.deepEqual(restored.restoredFiles, ['src/alpha.ts', 'src/beta.ts']);
+
+    assert.equal(
+      fs.readFileSync(path.join(tmpDir, 'src/alpha.ts'), 'utf8'),
+      'export const alpha = 1;\n'
+    );
+    assert.equal(
+      fs.readFileSync(path.join(tmpDir, 'src/beta.ts'), 'utf8'),
+      'export const beta = 2;\n'
+    );
+    assert.equal(fs.existsSync(path.join(tmpDir, 'src/gamma.ts')), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('13. Closed-Loop Auto-Repair Debugger (runAutoRepairLoop) catches a deliberate bug, applies a surgical patch, and re-runs node --test until passing', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'empire-autorepair-ok-'));
+  try {
+    // Deliberate bug in math.mjs: subtract() adds instead of subtracts
+    fs.writeFileSync(
+      path.join(tmpDir, 'math.mjs'),
+      'export function add(a, b) {\n  return a + b;\n}\nexport function subtract(a, b) {\n  return a + b;\n}\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'math.test.mjs'),
+      'import test from "node:test";\nimport assert from "node:assert/strict";\nimport { add, subtract } from "./math.mjs";\n\ntest("add works", () => {\n  assert.equal(add(5, 3), 8);\n});\n\ntest("subtract works", () => {\n  assert.equal(subtract(10, 4), 6);\n});\n',
+      'utf8'
+    );
+
+    const report = await runAutoRepairLoop({
+      workspaceDir: tmpDir,
+      testFile: 'math.test.mjs',
+      targetCodeFile: 'math.mjs',
+      maxCycles: 2,
+      repairHandler: async (ctx) => {
+        assert.equal(ctx.parsedFailures.failed, 1);
+        return {
+          tldr: 'Fix subtract operator in math.mjs',
+          edits: [
+            {
+              path: 'math.mjs',
+              search: 'export function subtract(a, b) {\n  return a + b;\n}',
+              replace: 'export function subtract(a, b) {\n  return a - b;\n}',
+            },
+          ],
+        };
+      },
+    });
+
+    assert.equal(report.repaired, true);
+    assert.equal(report.initialFailed, 1);
+    assert.equal(report.finalFailed, 0);
+    assert.equal(report.finalPassed, 2);
+    assert.equal(report.rollbacksCount, 0);
+
+    const fixedCode = fs.readFileSync(path.join(tmpDir, 'math.mjs'), 'utf8');
+    assert.ok(fixedCode.includes('return a - b;'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('14. Closed-Loop Auto-Repair Debugger automatically rolls back to pre-repair snapshot if a bad repair increases test failures', async () => {
+  const tmpDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'empire-autorepair-rollback-')
+  );
+  try {
+    const initialMathSource =
+      'export function add(a, b) {\n  return a + b;\n}\nexport function subtract(a, b) {\n  return a + b;\n}\n';
+    fs.writeFileSync(path.join(tmpDir, 'math.mjs'), initialMathSource, 'utf8');
+    fs.writeFileSync(
+      path.join(tmpDir, 'math.test.mjs'),
+      'import test from "node:test";\nimport assert from "node:assert/strict";\nimport { add, subtract } from "./math.mjs";\n\ntest("add works", () => {\n  assert.equal(add(5, 3), 8);\n});\n\ntest("subtract works", () => {\n  assert.equal(subtract(10, 4), 6);\n});\n',
+      'utf8'
+    );
+
+    const report = await runAutoRepairLoop({
+      workspaceDir: tmpDir,
+      testFile: 'math.test.mjs',
+      targetCodeFile: 'math.mjs',
+      maxCycles: 1,
+      repairHandler: async () => {
+        // Bad repair breaks `add(a, b)` as well, increasing failures from 1 to 2!
+        return {
+          tldr: 'Bad repair that breaks add() as well',
+          edits: [
+            {
+              path: 'math.mjs',
+              search: 'export function add(a, b) {\n  return a + b;\n}',
+              replace: 'export function add(a, b) {\n  return 0;\n}',
+            },
+          ],
+        };
+      },
+    });
+
+    assert.equal(report.repaired, false);
+    assert.equal(report.rollbacksCount, 1);
+    assert.equal(report.history[0].rolledBack, true);
+    assert.equal(report.history[0].failuresBefore, 1);
+    assert.equal(report.history[0].failuresAfter, 2);
+
+    // Prove the bad patch was automatically rolled back and math.mjs matches initialMathSource
+    const diskSourceAfterRollback = fs.readFileSync(
+      path.join(tmpDir, 'math.mjs'),
+      'utf8'
+    );
+    assert.equal(diskSourceAfterRollback, initialMathSource);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

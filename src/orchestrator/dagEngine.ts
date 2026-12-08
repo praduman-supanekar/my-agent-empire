@@ -25,6 +25,8 @@ import {
 } from '../providers/providerRouter';
 import { WorkspaceToolEngine } from '../tools/workspaceTools';
 import { generateRepoMap } from '../tools/repoMap';
+import { captureSnapshot } from '../tools/snapshotStore';
+import { runAutoRepairLoop } from './autoRepair';
 
 ensureEnvLoaded();
 
@@ -1244,7 +1246,26 @@ Respond ONLY with a valid JSON object matching this exact schema:
       );
     }
 
-    // 2. Execute real workspace tools + provider call with retry cap (max 2 retries)
+    // 2. Capture crash-safe SHA-256 content-addressed snapshot before mutating worker steps
+    const isMutatingAgent =
+      task.assignedAgent === 'CODING_AGENT' ||
+      task.assignedAgent === 'DEBUGGING_AGENT' ||
+      task.assignedAgent === 'TESTING_AGENT' ||
+      task.assignedAgent === 'DOCUMENTATION_AGENT';
+
+    if (isMutatingAgent) {
+      try {
+        captureSnapshot(this.workspaceDir, {
+          label: `pre-${task.id}`,
+          agent: task.assignedAgent,
+          taskId: task.id,
+        });
+      } catch {
+        // Non-fatal if workspace is empty or read-only
+      }
+    }
+
+    // 3. Execute real workspace tools + provider call with retry cap (max 2 retries)
     while (task.retries <= task.maxRetries) {
       if (this.emergencyStopRequested) {
         task.status = 'STOPPED';
@@ -1468,23 +1489,47 @@ Respond ONLY with a valid JSON object matching this exact schema:
           const failMatch = cmdRes.combinedOutput.match(
             /(?:# fail\s+(\d+)|ℹ fail\s+(\d+))/i
           );
-          const passed = passMatch
+          let passed = passMatch
             ? Number(passMatch[1] || passMatch[2])
             : cmdRes.ok
             ? 1
             : 0;
-          const failed = failMatch
+          let failed = failMatch
             ? Number(failMatch[1] || failMatch[2])
             : cmdRes.ok
             ? 0
             : 1;
+          let finalTestOutput =
+            cmdRes.combinedOutput ||
+            `Executed "${testCmd}" (exit code ${cmdRes.exitCode ?? 0})`;
+
+          // Trigger Closed-Loop Auto-Repair Debugger when TESTING_AGENT detects failures in live mode
+          if (liveMode && failed > 0) {
+            const repairReport = await runAutoRepairLoop({
+              workspaceDir: this.workspaceDir,
+              testFile: targetTestFile,
+              initialTestOutput: finalTestOutput,
+              maxCycles: 2,
+              tools: this.tools,
+              providerRouter: this.router,
+              preferredProvider: this.state.selectedProvider,
+              preferredModel: this.state.selectedModel,
+              goal: this.state.goal,
+            });
+            passed = repairReport.finalPassed;
+            failed = repairReport.finalFailed;
+            finalTestOutput = `${repairReport.finalTestOutput}\n[Auto-Repair Loop: ${
+              repairReport.repaired ? 'REPAIRED' : 'UNRESOLVED'
+            } in ${repairReport.cyclesRun} cycle(s), ${
+              repairReport.rollbacksCount
+            } safety rollback(s)]`;
+            this.syncVirtualFilesFromDisk();
+          }
 
           task.rawTestResult = {
             passed,
             failed,
-            rawOutput:
-              cmdRes.combinedOutput ||
-              `Executed "${testCmd}" (exit code ${cmdRes.exitCode ?? 0})`,
+            rawOutput: finalTestOutput,
           };
         }
 

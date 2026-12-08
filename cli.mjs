@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 /**
- * PocketSwarm v1.0.0 — Lightweight 7-Agent Coding Swarm CLI (`cli.mjs`)
+ * PocketSwarm v1.2.0 — Lightweight 7-Agent Coding Swarm CLI (`cli.mjs`)
  * Runs on Android Termux (ARM64, Node.js 22+) & Desktop without Docker.
  *
  * Usage:
- *   node cli.mjs                                  # Interactive 40-col Termux menu
+ *   node cli.mjs                                           # Interactive 40-col Termux menu
  *   node cli.mjs --goal "<task>" [--workspace <dir>] [--provider <auto|gemini|groq|openrouter|github|mock>]
+ *   node cli.mjs --history [--workspace <dir>]             # List SHA-256 time-travel snapshots
+ *   node cli.mjs --diff <stepId> [--workspace <dir>]       # Show workspace changes since snapshot
+ *   node cli.mjs --undo <stepId> [--workspace <dir>]       # Restore workspace to snapshot stepId
  *   node cli.mjs --test
  *   node cli.mjs --bench
  *   node cli.mjs --status
@@ -19,7 +22,6 @@ import path from 'node:path';
 import readline from 'node:readline/promises';
 import { stdin as input, stdout as output } from 'node:process';
 
-// Support Node's built-in process.loadEnvFile with safe try/catch if .env exists
 try {
   const envFile = path.resolve(process.cwd(), '.env');
   if (fs.existsSync(envFile) && typeof process.loadEnvFile === 'function') {
@@ -39,9 +41,20 @@ function getArgValue(flag, defaultValue) {
   return defaultValue;
 }
 
+function getPackageVersion() {
+  try {
+    const pkgPath = path.resolve(process.cwd(), 'package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    return pkg.version || '1.2.0';
+  } catch {
+    return '1.2.0';
+  }
+}
+
 function printBanner() {
+  const ver = getPackageVersion();
   console.log('========================================');
-  console.log(' PocketSwarm v1.0.0 — 7-Agent Swarm CLI');
+  console.log(` PocketSwarm v${ver} — 7-Agent Swarm CLI`);
   console.log(' Termux ARM64 & Desktop | ₹0 Free-Tier');
   console.log('========================================');
 }
@@ -82,6 +95,40 @@ function showStatus(exitAfter = true) {
     console.log(` - [${t.status}] ${t.id} (${t.assignedAgent})`);
   }
   if (exitAfter) process.exit(0);
+}
+
+function runSnapshotAction(action, workspaceDir, stepId = '') {
+  const inlineSnap = `
+import { listSnapshots, diffSnapshot, restoreSnapshot } from './src/tools/snapshotStore';
+
+const ws = ${JSON.stringify(workspaceDir)};
+const act = ${JSON.stringify(action)};
+const step = ${JSON.stringify(stepId)};
+
+if (act === 'history') {
+  const steps = listSnapshots(ws);
+  if (steps.length === 0) {
+    console.log(\`No snapshots found in \${ws}/.pocket-swarm/snapshots\`);
+  } else {
+    console.log(\`Snapshots in \${ws} (\${steps.length}):\`);
+    for (const s of steps) {
+      console.log(\` - \${s.stepId} | \${s.timestamp} | \${s.agent} (\${s.label}) | \${s.fileCount} files (\${s.totalBytes} B)\`);
+    }
+  }
+} else if (act === 'diff') {
+  const diff = diffSnapshot(ws, step);
+  console.log(diff.summary);
+  if (diff.added.length) console.log('  + Added:   ', diff.added.join(', '));
+  if (diff.modified.length) console.log('  ~ Modified:', diff.modified.join(', '));
+  if (diff.deleted.length) console.log('  - Deleted: ', diff.deleted.join(', '));
+} else if (act === 'undo') {
+  const res = restoreSnapshot(ws, step);
+  console.log(\`Restored workspace \${ws} to snapshot \${res.stepId}:\`);
+  console.log(\`  Restored files (\${res.restoredFiles.length}): \${res.restoredFiles.join(', ') || '(none)'}\`);
+  console.log(\`  Removed files  (\${res.removedFiles.length}): \${res.removedFiles.join(', ') || '(none)'}\`);
+}
+`;
+  runViaTsx(['-e', inlineSnap]);
 }
 
 function executeGoalRun({
@@ -180,21 +227,17 @@ async function runInteractiveMenu() {
   console.log('  3) Run Security & Unit Tests');
   console.log('  4) Run Resource Benchmark');
   console.log('  5) Exit');
+  console.log('  6) Snapshot History (--history)');
+  console.log('  7) Time-Travel Undo (--undo)');
   console.log('----------------------------------------');
 
   const rl = readline.createInterface({ input, output });
   try {
-    const choice = (await rl.question('Choice [1-5]: ')).trim();
+    const choice = (await rl.question('Choice [1-7]: ')).trim();
     if (choice === '1') {
-      const userGoal = (
-        await rl.question('Coding Goal: ')
-      ).trim();
-      const ws = (
-        await rl.question('Workspace [./workspace]: ')
-      ).trim();
-      const prov = (
-        await rl.question('Provider [auto]: ')
-      ).trim();
+      const userGoal = (await rl.question('Coding Goal: ')).trim();
+      const ws = (await rl.question('Workspace [./workspace]: ')).trim();
+      const prov = (await rl.question('Provider [auto]: ')).trim();
       rl.close();
       executeGoalRun({
         goal:
@@ -203,6 +246,23 @@ async function runInteractiveMenu() {
         workspaceDir: ws || './workspace',
         provider: prov || 'auto',
       });
+      return;
+    }
+    if (choice === '6') {
+      const ws = (await rl.question('Workspace [./workspace]: ')).trim();
+      rl.close();
+      runSnapshotAction('history', ws || './workspace');
+      return;
+    }
+    if (choice === '7') {
+      const ws = (await rl.question('Workspace [./workspace]: ')).trim();
+      const step = (await rl.question('Snapshot stepId to restore: ')).trim();
+      rl.close();
+      if (!step) {
+        console.log('No stepId provided.');
+        process.exit(1);
+      }
+      runSnapshotAction('undo', ws || './workspace', step);
       return;
     }
     rl.close();
@@ -233,8 +293,11 @@ if (args.length === 0) {
 if (args.includes('--help') || args.includes('-h')) {
   console.log(`
 Usage:
-  node cli.mjs                                  (Interactive 40-col Termux Menu)
-  node cli.mjs --goal "<task>" [--workspace <dir>] [--provider <auto|gemini|groq|openrouter|github|mock>] [--tier2-demo]
+  node cli.mjs                                           (Interactive 40-col Termux Menu)
+  node cli.mjs --goal "<task>" [--workspace <dir>] [--provider <auto|gemini|groq|openrouter|github|mock>]
+  node cli.mjs --history [--workspace <dir>]             (List SHA-256 content-addressed snapshots)
+  node cli.mjs --diff <stepId> [--workspace <dir>]       (Compare current workspace vs snapshot)
+  node cli.mjs --undo <stepId> [--workspace <dir>]       (Time-travel restore workspace to stepId)
   node cli.mjs --test
   node cli.mjs --bench
   node cli.mjs --status
@@ -244,6 +307,9 @@ Options:
   --goal <text>        Coding goal for Main Coordinator Agent to decompose into a 7-agent DAG
   --workspace <path>   Target workspace directory (default: ./workspace)
   --provider <id>      AI provider mode: auto | gemini | groq | openrouter | github | mock
+  --history            List captured SHA-256 snapshots in <workspace>/.pocket-swarm/snapshots
+  --diff <stepId>      Show added, modified, and deleted files since <stepId>
+  --undo <stepId>      Atomically restore workspace files to <stepId>
   --tier2-demo         Trigger a Tier 2 action to test interactive [y/N] Owner Approval
   --test               Run automated unit & integration test suite
   --bench              Run real resource & latency benchmark (src/bench.ts)
@@ -251,6 +317,30 @@ Options:
   --stop               Trigger Emergency Stop and checkpoint state.json
 `);
   process.exit(0);
+}
+
+const workspaceDir = getArgValue('--workspace', './workspace');
+
+if (args.includes('--history')) {
+  runSnapshotAction('history', workspaceDir);
+}
+
+if (args.includes('--diff')) {
+  const stepId = getArgValue('--diff', '');
+  if (!stepId) {
+    console.error('Error: --diff requires a <stepId> argument.');
+    process.exit(1);
+  }
+  runSnapshotAction('diff', workspaceDir, stepId);
+}
+
+if (args.includes('--undo')) {
+  const stepId = getArgValue('--undo', '');
+  if (!stepId) {
+    console.error('Error: --undo requires a <stepId> argument.');
+    process.exit(1);
+  }
+  runSnapshotAction('undo', workspaceDir, stepId);
 }
 
 if (args.includes('--test')) {
@@ -269,7 +359,6 @@ const goal = getArgValue(
   '--goal',
   'Build and verify modular authentication middleware for Termux runtime'
 );
-const workspaceDir = getArgValue('--workspace', './workspace');
 const provider = getArgValue('--provider', 'auto');
 const includeTier2Demo = args.includes('--tier2-demo');
 const shouldStop = args.includes('--stop');

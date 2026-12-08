@@ -43,6 +43,7 @@ export function createScrubbedChildEnv(
   for (const key of SECRET_ENV_KEYS_TO_SCRUB) {
     delete scrubbed[key];
   }
+  delete scrubbed.NODE_TEST_CONTEXT;
   return scrubbed;
 }
 
@@ -164,7 +165,13 @@ export class WorkspaceToolEngine {
 
     const baseReal = fs.realpathSync(this.workspaceDir);
     const results: string[] = [];
-    const ignoredDirs = new Set(['.git', 'node_modules', 'dist', '.playwright-cli']);
+    const ignoredDirs = new Set([
+      '.git',
+      'node_modules',
+      '.pocket-swarm',
+      'dist',
+      '.playwright-cli',
+    ]);
 
     const walk = (dir: string) => {
       const entries = fs.readdirSync(dir, { withFileTypes: true });
