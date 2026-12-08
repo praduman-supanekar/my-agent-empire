@@ -10,6 +10,14 @@ import {
   redactSecrets,
   resolveWorkspaceJail,
 } from '../security/riskGate';
+import {
+  applySurgicalPatch,
+  type SurgicalPatchEdit,
+} from './patchEngine';
+import {
+  validateSyntaxBeforeSave,
+  type SyntaxDiagnosticError,
+} from './syntaxGate';
 
 const MAX_READ_BYTES = 32 * 1024; // 32 KB cap
 const MAX_CMD_OUTPUT_BYTES = 32 * 1024; // 32 KB cap
@@ -53,6 +61,8 @@ export interface WriteFileResult {
   previousSha256?: string;
   newSha256?: string;
   conflictReason?: string;
+  syntaxErrors?: SyntaxDiagnosticError[];
+  appliedEditsCount?: number;
   riskEvaluation: RiskEvaluation;
 }
 
@@ -473,6 +483,25 @@ export class WorkspaceToolEngine {
       }
     }
 
+    // 3. ACI Pre-Save Syntax Gate: synchronously validate syntax BEFORE writing to disk
+    const syntaxCheck = validateSyntaxBeforeSave(
+      canonicalRelPath,
+      params.content,
+      fileExists ? currentContent : undefined
+    );
+    if (!syntaxCheck.valid) {
+      const firstErr = syntaxCheck.errors[0];
+      const reason = `Syntax Gate blocked save on ${canonicalRelPath} (L${firstErr.line}:${firstErr.column}): ${firstErr.message}`;
+      return {
+        ok: false,
+        relPath: canonicalRelPath,
+        previousSha256: currentSha,
+        conflictReason: reason,
+        syntaxErrors: syntaxCheck.errors,
+        riskEvaluation: riskEval,
+      };
+    }
+
     fs.mkdirSync(path.dirname(absolutePath), { recursive: true });
     fs.writeFileSync(absolutePath, params.content, 'utf8');
     const newSha = computeSha256(params.content);
@@ -507,6 +536,115 @@ export class WorkspaceToolEngine {
     ownerApprovedOutScope?: boolean;
   }): WriteFileResult {
     return this.write_file(params);
+  }
+
+  /**
+   * Applies surgical SEARCH/REPLACE edits (`patch_file` / `patchFile`) inside `workspaceDir`
+   * enforcing workspace jail, worker `write_paths`, SHA-256 optimistic locking (`file_claims`),
+   * and the ACI Pre-Save Syntax Gate before touching disk.
+   */
+  public patch_file(params: {
+    relPath: string;
+    edits: SurgicalPatchEdit[];
+    expectedBaseSha256?: string;
+    agent?: AgentRole;
+    taskId?: string;
+    assignedWritePaths?: string[];
+    concurrentActiveReaders?: AgentRole[];
+    ownerApprovedOutScope?: boolean;
+  }): WriteFileResult {
+    const agent = params.agent || 'CODING_AGENT';
+    const taskId = params.taskId || 'task-manual';
+    const assignedWritePaths = params.assignedWritePaths || [params.relPath];
+
+    const riskEval = evaluateRiskGate({
+      agent,
+      action: { type: 'WRITE_FILE', targetPath: params.relPath },
+      assignedReadPaths: assignedWritePaths,
+      assignedWritePaths,
+      workspaceRoot: this.workspaceDir,
+    });
+
+    if (riskEval.decision === 'HARD_BLOCK') {
+      return {
+        ok: false,
+        relPath: params.relPath,
+        conflictReason: riskEval.reason,
+        riskEvaluation: riskEval,
+      };
+    }
+
+    const { canonicalRelPath, absolutePath } = this.resolveSafePath(
+      params.relPath
+    );
+
+    if (!fs.existsSync(absolutePath)) {
+      return {
+        ok: false,
+        relPath: canonicalRelPath,
+        conflictReason: `Cannot apply surgical patch: file does not exist (${canonicalRelPath})`,
+        riskEvaluation: riskEval,
+      };
+    }
+
+    const currentContent = fs.readFileSync(absolutePath, 'utf8');
+    const currentSha = computeSha256(currentContent);
+
+    if (
+      params.expectedBaseSha256 !== undefined &&
+      params.expectedBaseSha256 !== currentSha
+    ) {
+      const reason = `SHA-256 mismatch on ${canonicalRelPath}: expected ${params.expectedBaseSha256.slice(0, 12)}, found ${currentSha.slice(0, 12)}. Silent overwrite blocked.`;
+      this.onFileConflict?.(canonicalRelPath, agent, taskId, reason);
+      return {
+        ok: false,
+        relPath: canonicalRelPath,
+        previousSha256: currentSha,
+        conflictReason: reason,
+        riskEvaluation: riskEval,
+      };
+    }
+
+    const patchResult = applySurgicalPatch(currentContent, params.edits);
+    if (!patchResult.ok || patchResult.content === undefined) {
+      return {
+        ok: false,
+        relPath: canonicalRelPath,
+        previousSha256: currentSha,
+        conflictReason: patchResult.error || 'Surgical patch failed',
+        appliedEditsCount: patchResult.appliedCount,
+        riskEvaluation: riskEval,
+      };
+    }
+
+    const writeRes = this.write_file({
+      relPath: canonicalRelPath,
+      content: patchResult.content,
+      expectedBaseSha256: currentSha,
+      agent,
+      taskId,
+      assignedWritePaths,
+      concurrentActiveReaders: params.concurrentActiveReaders,
+      ownerApprovedOutScope: params.ownerApprovedOutScope,
+    });
+
+    return {
+      ...writeRes,
+      appliedEditsCount: patchResult.appliedCount,
+    };
+  }
+
+  public patchFile(params: {
+    relPath: string;
+    edits: SurgicalPatchEdit[];
+    expectedBaseSha256?: string;
+    agent?: AgentRole;
+    taskId?: string;
+    assignedWritePaths?: string[];
+    concurrentActiveReaders?: AgentRole[];
+    ownerApprovedOutScope?: boolean;
+  }): WriteFileResult {
+    return this.patch_file(params);
   }
 
   public runCommand(params: {

@@ -24,6 +24,7 @@ import {
   sharedProviderRouter,
 } from '../providers/providerRouter';
 import { WorkspaceToolEngine } from '../tools/workspaceTools';
+import { generateRepoMap } from '../tools/repoMap';
 
 ensureEnvLoaded();
 
@@ -51,6 +52,11 @@ export interface StructuredAgentFileOutput {
   files?: Array<{
     path: string;
     content: string;
+  }>;
+  edits?: Array<{
+    path: string;
+    search: string;
+    replace: string;
   }>;
 }
 
@@ -589,12 +595,16 @@ export class EmpireOrchestrator {
       }
     }
 
+    const repoMap = generateRepoMap(this.workspaceDir, { maxTokens: 1000 });
+
     const planResp = await this.router.complete({
       agent: 'MAIN_COORDINATOR',
       systemPrompt:
-        'You are the Main Coordinator Agent. Inspect the user goal and current workspace files. Respond ONLY with valid JSON: { "tldr": "short plan summary", "primaryCodeFile": "relative/path.js", "testFile": "relative/path.test.js", "docFile": "README.md" } matching the filenames requested in the user goal.',
+        'You are the Main Coordinator Agent. Inspect the user goal, symbol Repo-Map, and current workspace files. Respond ONLY with valid JSON: { "tldr": "short plan summary", "primaryCodeFile": "relative/path.js", "testFile": "relative/path.test.js", "docFile": "README.md" } matching the filenames requested in the user goal.',
       userPrompt: `User Goal: ${goal}\nExisting Workspace Files: ${
         actualFiles.length > 0 ? actualFiles.join(', ') : '(empty workspace)'
+      }\nSymbol Repo-Map (~${repoMap.estimatedTokens} tokens):\n${
+        repoMap.mapText || '(no symbols yet)'
       }\nFile Snippets:\n${snippets.join('\n')}`,
       preferredProvider: provider,
       preferredModel: model,
@@ -1024,10 +1034,15 @@ export class EmpireOrchestrator {
         task.assignedAgent === 'TESTING_AGENT' ||
         task.assignedAgent === 'DOCUMENTATION_AGENT');
 
+    const repoMap = generateRepoMap(this.workspaceDir, { maxTokens: 1000 });
+    const repoMapBlock = repoMap.mapText
+      ? `\nWorkspace Symbol Repo-Map (${repoMap.symbolCount} symbols, ~${repoMap.estimatedTokens} tokens):\n${repoMap.mapText}`
+      : '';
+
     if (!isFileWritingAgent) {
       return {
         systemPrompt: `You are ${agentMeta.name} (${agentMeta.role}). Scope: ${agentMeta.allowedScopeDescription}. Format response with TLDR: (<=200 chars) and BODY: (<=3500 chars).`,
-        userPrompt: `Goal: ${this.state.goal}\nTask: ${task.title} - ${task.description}\nWorkspace Files: ${currentFilesList.join(', ') || '(none)'}\nWorkspace Context:\n${fileContextSnippets.join('\n\n')}`,
+        userPrompt: `Goal: ${this.state.goal}\nTask: ${task.title} - ${task.description}\nWorkspace Files: ${currentFilesList.join(', ') || '(none)'}${repoMapBlock}\nWorkspace Context:\n${fileContextSnippets.join('\n\n')}`,
         expectJson: false,
       };
     }
@@ -1043,13 +1058,21 @@ Respond ONLY with a valid JSON object matching this exact schema:
       "path": "${targetPath}",
       "content": "Complete runnable source code for the file"
     }
+  ],
+  "edits": [
+    {
+      "path": "${targetPath}",
+      "search": "Exact existing lines to replace (optional, for surgical edits on existing files)",
+      "replace": "Replacement lines"
+    }
   ]
 }
 Rules:
+- Use "files" when creating brand-new files or replacing a small file completely; you may optionally use "edits" for surgical SEARCH/REPLACE patches on existing files.
 - Never output markdown fences outside the JSON or placeholder stubs.
 - Strictly use ES Modules (\`import\` / \`export\`) and NEVER use CommonJS (\`require\` / \`module.exports\`) because the project root \`package.json\` uses \`"type": "module"\`.
 - Export all requested functions cleanly using ES Module \`export\` syntax.`,
-        userPrompt: `User Goal: ${this.state.goal}\nAssigned Target File: ${targetPath}\nExisting Workspace Files: ${currentFilesList.join(', ') || '(empty)'}\nExisting File Contents:\n${fileContextSnippets.join('\n\n') || '(new file)'}`,
+        userPrompt: `User Goal: ${this.state.goal}\nAssigned Target File: ${targetPath}\nExisting Workspace Files: ${currentFilesList.join(', ') || '(empty)'}${repoMapBlock}\nExisting File Contents:\n${fileContextSnippets.join('\n\n') || '(new file)'}`,
         expectJson: true,
       };
     }
@@ -1060,10 +1083,11 @@ Rules:
 Respond ONLY with a valid JSON object matching this exact schema:
 {
   "tldr": "Concise summary of verification or minimal fix under 200 chars",
-  "files": []
+  "files": [],
+  "edits": []
 }
-If a bug or missing requirement is found in ${targetPath}, include the corrected file in "files": [{ "path": "${targetPath}", "content": "..." }]. Strictly use ES Modules (\`import\` / \`export\`) and NEVER use CommonJS (\`require\` / \`module.exports\`) because the project root \`package.json\` uses \`"type": "module"\`. If the existing file is already complete and accurate for the goal, return "files": [].`,
-        userPrompt: `User Goal: ${this.state.goal}\nTarget File to Verify: ${targetPath}\nCurrent Workspace Files & Contents:\n${fileContextSnippets.join('\n\n')}`,
+If a bug or missing requirement is found in ${targetPath}, provide either a surgical patch in "edits": [{ "path": "${targetPath}", "search": "...", "replace": "..." }] or the corrected file in "files": [{ "path": "${targetPath}", "content": "..." }]. Strictly use ES Modules (\`import\` / \`export\`) and NEVER use CommonJS (\`require\` / \`module.exports\`) because the project root \`package.json\` uses \`"type": "module"\`. If the existing file is already complete and accurate for the goal, return "files": [] and "edits": [].`,
+        userPrompt: `User Goal: ${this.state.goal}\nTarget File to Verify: ${targetPath}${repoMapBlock}\nCurrent Workspace Files & Contents:\n${fileContextSnippets.join('\n\n')}`,
         expectJson: true,
       };
     }
@@ -1308,6 +1332,56 @@ Respond ONLY with a valid JSON object matching this exact schema:
           const parsedJson = parseStructuredAgentJson(completion.text);
           if (parsedJson) {
             structuredTldr = parsedJson.tldr;
+            if (Array.isArray(parsedJson.edits) && parsedJson.edits.length > 0) {
+              // Group surgical edits by target file path
+              const editsByFile = new Map<
+                string,
+                Array<{ search: string; replace: string }>
+              >();
+              for (const editObj of parsedJson.edits) {
+                if (
+                  !editObj.path ||
+                  typeof editObj.search !== 'string' ||
+                  typeof editObj.replace !== 'string'
+                ) {
+                  continue;
+                }
+                const cleanTarget = editObj.path
+                  .replace(/\\/g, '/')
+                  .replace(/^\.\//, '');
+                const list = editsByFile.get(cleanTarget) || [];
+                list.push({
+                  search: editObj.search,
+                  replace: editObj.replace,
+                });
+                editsByFile.set(cleanTarget, list);
+              }
+
+              for (const [cleanTarget, fileEdits] of editsByFile.entries()) {
+                const existingSha = readSnapshots[cleanTarget];
+                const patchRes = this.tools.patchFile({
+                  relPath: cleanTarget,
+                  edits: fileEdits,
+                  expectedBaseSha256: existingSha,
+                  agent: task.assignedAgent,
+                  taskId: task.id,
+                  assignedWritePaths: [...task.write_paths, cleanTarget],
+                });
+                this.state.fileClaims = this.tools.getFileClaims();
+                if (!patchRes.ok) {
+                  task.status = 'CONFLICT_BLOCKED';
+                  task.error = patchRes.conflictReason;
+                  this.persistState();
+                  return;
+                }
+                if (patchRes.newSha256) {
+                  readSnapshots[cleanTarget] = patchRes.newSha256;
+                }
+                this.syncVirtualFilesFromDisk();
+                writtenFilesList.push(cleanTarget);
+              }
+            }
+
             if (Array.isArray(parsedJson.files) && parsedJson.files.length > 0) {
               for (const fileObj of parsedJson.files) {
                 if (!fileObj.path || typeof fileObj.content !== 'string') {

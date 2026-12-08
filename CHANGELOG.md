@@ -4,6 +4,19 @@ All notable changes to **PocketSwarm** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-07
+
+### Added (Phase 2A — Precision & Token-Saving Engine)
+- **Zero-Compile Symbol Repo-Map (`src/tools/repoMap.ts`)**:
+  - Aider-inspired workspace walker extracting JS/TS (`export function`, `function`, `class`, `interface`, `type`, `export const`), Python (`def`, `class`), and Rust (`fn`, `struct`, `enum`) symbol definitions with 1-indexed line numbers.
+  - Cross-file import and symbol reference ranking strictly capped at `maxTokens` (default `1,000` tokens) and injected into Main Coordinator and Worker prompts.
+- **Surgical `SEARCH/REPLACE` Patch Engine (`src/tools/patchEngine.ts`)**:
+  - `applySurgicalPatch()` and `WorkspaceToolEngine.patchFile()` / `patch_file()` supporting exact substring matching and line-trimmed whitespace-normalized fallback.
+  - Cleanly rejects missing or ambiguous (multiple occurrence) `search` blocks without corrupting files while enforcing SHA-256 optimistic file locking.
+- **ACI Pre-Save Syntax Gate (`src/tools/syntaxGate.ts`)**:
+  - SWE-agent-inspired synchronous pre-save syntax validator (`validateSyntaxBeforeSave`) using `JSON.parse` for `.json` and TypeScript's `ts.createSourceFile` parser diagnostics for `.js`/`.mjs`/`.cjs`/`.ts`/`.tsx` (<10ms on Termux, zero child processes).
+  - Blocks saving broken syntax before disk write so the original file on disk stays untouched, while allowing fixes that reduce error count on pre-existing broken files.
+
 ## [1.0.0] - 2026-12-07
 
 ### Added

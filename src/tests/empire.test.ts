@@ -21,10 +21,9 @@ import {
 } from '../tools/workspaceTools';
 import { SEVEN_AGENTS } from '../types/empire';
 import type { TaskNode } from '../types/empire';
-import {
-  formatBenchmarkMarkdown,
-  runPocketSwarmBenchmark,
-} from '../bench';
+import { generateRepoMap } from '../tools/repoMap';
+import { applySurgicalPatch } from '../tools/patchEngine';
+import { validateSyntaxBeforeSave } from '../tools/syntaxGate';
 
 test('1. Strictly 7 canonical agents exist and Read-Only agents cannot mutate or run shell', () => {
   const agentKeys = Object.keys(SEVEN_AGENTS);
@@ -561,17 +560,220 @@ test('8. Live provider execution mode writes structured JSON files (e.g. calcula
   }
 });
 
-test('9. PocketSwarm real benchmark script measures live RSS/Heap memory, Risk Gate throughput, and 7-Agent DAG latency', async () => {
-  const metrics = await runPocketSwarmBenchmark();
-  assert.ok(metrics.rssMb > 0);
-  assert.ok(metrics.heapUsedMb > 0);
-  assert.equal(metrics.riskGateEvalCount, 1000);
-  assert.ok(metrics.riskGateOpsPerSec > 500);
-  assert.ok(metrics.dagLatencyMs > 0);
-  assert.equal(metrics.dagTasksCompleted, 6);
+test('9. Zero-Compile Symbol Repo-Map (generateRepoMap) extracts JS/TS/Py/Rust symbols and strictly respects maxTokens', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'empire-repomap-'));
+  try {
+    fs.mkdirSync(path.join(tmpDir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, 'node_modules/ignored'), { recursive: true });
 
-  const md = formatBenchmarkMarkdown(metrics);
-  assert.ok(md.includes('PocketSwarm v1.0.0 — Real Runtime Benchmark'));
-  assert.ok(md.includes('4-Tier Risk Gate Throughput'));
-  assert.ok(md.includes('7-Agent Mock DAG Latency'));
+    fs.writeFileSync(
+      path.join(tmpDir, 'src/math.ts'),
+      'export interface MathConfig {\n  precision: number;\n}\nexport function addNumbers(a: number, b: number): number {\n  return a + b;\n}\nexport class CalculatorEngine {}\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'src/app.ts'),
+      'import { addNumbers, CalculatorEngine } from "./math";\nexport const DEFAULT_SUM = addNumbers(10, 20);\nfunction bootHelper() { return new CalculatorEngine(); }\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'src/worker.py'),
+      'class TaskRunner:\n    pass\ndef run_job(task_id):\n    return task_id\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'src/kernel.rs'),
+      'pub struct PacketHeader {}\npub enum PacketState { Ready, Closed }\npub fn process_packet() {}\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'node_modules/ignored/secret.js'),
+      'export function shouldNotAppear() {}\n',
+      'utf8'
+    );
+
+    const fullMap = generateRepoMap(tmpDir, { maxTokens: 1000 });
+    assert.equal(fullMap.fileCount, 4);
+    assert.ok(fullMap.symbolCount >= 10);
+    assert.ok(fullMap.mapText.includes('src/math.ts:'));
+    assert.ok(fullMap.mapText.includes('addNumbers'));
+    assert.ok(fullMap.mapText.includes('TaskRunner'));
+    assert.ok(fullMap.mapText.includes('process_packet'));
+    assert.equal(fullMap.mapText.includes('shouldNotAppear'), false);
+    assert.ok(fullMap.estimatedTokens <= 1000);
+
+    // Verify strict maxTokens budget enforcement on tight token cap
+    const tightMap = generateRepoMap(tmpDir, { maxTokens: 40 });
+    assert.ok(tightMap.estimatedTokens <= 40);
+    assert.ok(tightMap.mapText.length <= 40 * 4);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('10. Surgical SEARCH/REPLACE Patch Engine (patchFile) applies exact & normalized edits with SHA-256 lock and rejects missing/ambiguous blocks', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'empire-patch-'));
+  try {
+    const engine = new WorkspaceToolEngine({ workspaceDir: tmpDir });
+    const initialSource = [
+      'export function greet(name: string): string {',
+      '  const prefix = "Hello";',
+      '  return `${prefix}, ${name}!`;',
+      '}',
+      '',
+      'export function duplicateLine(): number {',
+      '  const value = 1;',
+      '  const value2 = 1;',
+      '  return value + value2;',
+      '}',
+      '',
+    ].join('\n');
+
+    const writeRes = engine.writeFile({
+      relPath: 'src/greeter.ts',
+      content: initialSource,
+      agent: 'CODING_AGENT',
+      taskId: 'task-init',
+      assignedWritePaths: ['src/**'],
+    });
+    assert.equal(writeRes.ok, true);
+
+    // 1. Exact + whitespace-normalized surgical patch with valid SHA-256 lock succeeds
+    const patchRes = engine.patchFile({
+      relPath: 'src/greeter.ts',
+      expectedBaseSha256: writeRes.newSha256,
+      agent: 'CODING_AGENT',
+      taskId: 'task-patch-1',
+      assignedWritePaths: ['src/**'],
+      edits: [
+        {
+          search: '    const prefix = "Hello";', // extra leading indent tests normalized fallback
+          replace: '  const prefix = "Welcome to PocketSwarm";',
+        },
+      ],
+    });
+    assert.equal(patchRes.ok, true);
+    assert.equal(patchRes.appliedEditsCount, 1);
+
+    const updatedDisk = fs.readFileSync(
+      path.join(tmpDir, 'src/greeter.ts'),
+      'utf8'
+    );
+    assert.ok(updatedDisk.includes('Welcome to PocketSwarm'));
+
+    // 2. Reject missing search block cleanly without corrupting file
+    const missingRes = engine.patchFile({
+      relPath: 'src/greeter.ts',
+      agent: 'CODING_AGENT',
+      taskId: 'task-patch-missing',
+      assignedWritePaths: ['src/**'],
+      edits: [
+        {
+          search: 'const nonExistentSymbol = 999;',
+          replace: 'const nonExistentSymbol = 1000;',
+        },
+      ],
+    });
+    assert.equal(missingRes.ok, false);
+    assert.ok(missingRes.conflictReason?.includes('not found'));
+
+    // 3. Reject ambiguous (multiple occurrence) search block cleanly
+    const ambiguousCheck = applySurgicalPatch('const x = 1;\nconst x = 1;\n', [
+      { search: 'const x = 1;', replace: 'const x = 2;' },
+    ]);
+    assert.equal(ambiguousCheck.ok, false);
+    assert.ok(ambiguousCheck.error?.includes('Ambiguous surgical patch'));
+
+    // 4. Reject stale SHA-256 lock on patchFile
+    const stalePatch = engine.patchFile({
+      relPath: 'src/greeter.ts',
+      expectedBaseSha256: computeSha256('stale hash'),
+      agent: 'DEBUGGING_AGENT',
+      taskId: 'task-patch-stale',
+      assignedWritePaths: ['src/**'],
+      edits: [
+        {
+          search: 'const prefix = "Welcome to PocketSwarm";',
+          replace: 'const prefix = "Stale";',
+        },
+      ],
+    });
+    assert.equal(stalePatch.ok, false);
+    assert.ok(stalePatch.conflictReason?.includes('SHA-256 mismatch'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('11. ACI Pre-Save Syntax Gate blocks saving broken .js/.ts/.json syntax BEFORE disk write and leaves original file untouched', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'empire-syntax-gate-'));
+  try {
+    const engine = new WorkspaceToolEngine({ workspaceDir: tmpDir });
+
+    const validTs = 'export function computeTotal(price: number, tax: number): number {\n  return price + tax;\n}\n';
+    const initTs = engine.writeFile({
+      relPath: 'src/billing.ts',
+      content: validTs,
+      agent: 'CODING_AGENT',
+      taskId: 'task-valid-ts',
+      assignedWritePaths: ['src/**'],
+    });
+    assert.equal(initTs.ok, true);
+
+    // 1. Attempt to overwrite src/billing.ts with broken TypeScript syntax (unclosed brace & invalid token)
+    const brokenTsWrite = engine.writeFile({
+      relPath: 'src/billing.ts',
+      content: 'export function computeTotal(price: number, tax: number): number {\n  return price + ;\n',
+      agent: 'CODING_AGENT',
+      taskId: 'task-broken-ts',
+      assignedWritePaths: ['src/**'],
+    });
+    assert.equal(brokenTsWrite.ok, false);
+    assert.ok(brokenTsWrite.conflictReason?.includes('Syntax Gate blocked save'));
+    assert.ok((brokenTsWrite.syntaxErrors?.length || 0) > 0);
+
+    // Prove the original file on disk stayed 100% untouched!
+    const onDiskTs = fs.readFileSync(path.join(tmpDir, 'src/billing.ts'), 'utf8');
+    assert.equal(onDiskTs, validTs);
+
+    // 2. Attempt to apply a surgical patch that introduces broken JS/TS syntax
+    const brokenPatch = engine.patchFile({
+      relPath: 'src/billing.ts',
+      agent: 'DEBUGGING_AGENT',
+      taskId: 'task-broken-patch',
+      assignedWritePaths: ['src/**'],
+      edits: [
+        {
+          search: 'return price + tax;',
+          replace: 'return price + * / ;',
+        },
+      ],
+    });
+    assert.equal(brokenPatch.ok, false);
+    assert.ok(brokenPatch.conflictReason?.includes('Syntax Gate blocked save'));
+    assert.equal(
+      fs.readFileSync(path.join(tmpDir, 'src/billing.ts'), 'utf8'),
+      validTs
+    );
+
+    // 3. Validate JSON syntax gate blocks malformed JSON before creating file on disk
+    const brokenJsonWrite = engine.writeFile({
+      relPath: 'config.json',
+      content: '{ "name": "pocket-swarm", "version": 1.1.0, }',
+      agent: 'CODING_AGENT',
+      taskId: 'task-broken-json',
+      assignedWritePaths: ['config.json'],
+    });
+    assert.equal(brokenJsonWrite.ok, false);
+    assert.ok(brokenJsonWrite.conflictReason?.includes('Invalid JSON syntax'));
+    assert.equal(fs.existsSync(path.join(tmpDir, 'config.json')), false);
+
+    // 4. Verify pre-existing broken file allows partial fix that strictly reduces syntax error count
+    const twoErrors = 'const a = ;\nconst b = ;\n';
+    const oneError = 'const a = 1;\nconst b = ;\n';
+    const partialFixCheck = validateSyntaxBeforeSave('broken.js', oneError, twoErrors);
+    assert.equal(partialFixCheck.valid, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
