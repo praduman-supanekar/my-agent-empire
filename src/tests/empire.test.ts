@@ -31,6 +31,11 @@ import {
   restoreSnapshot,
 } from '../tools/snapshotStore';
 import { runAutoRepairLoop } from '../orchestrator/autoRepair';
+import {
+  compactMessageHistory,
+  estimateTotalTokens,
+} from '../orchestrator/compaction';
+import type { BusMessage } from '../types/empire';
 
 test('1. Strictly 7 canonical agents exist and Read-Only agents cannot mutate or run shell', () => {
   const agentKeys = Object.keys(SEVEN_AGENTS);
@@ -953,4 +958,143 @@ test('14. Closed-Loop Auto-Repair Debugger automatically rolls back to pre-repai
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('15. Pi-Style Context Compaction (compactMessageHistory) preserves recent messages, never splits paired task/result context, and compresses older turns strictly within maxTokens', () => {
+  const makeMsg = (
+    id: string,
+    type: BusMessage['type'],
+    fromAgent: BusMessage['fromAgent'],
+    taskId: string | undefined,
+    tldr: string,
+    body: string
+  ): BusMessage => ({
+    id,
+    timestamp: new Date().toISOString(),
+    type,
+    fromAgent,
+    toAgent: 'MAIN_COORDINATOR',
+    taskId,
+    tldr,
+    body,
+  });
+
+  const history: BusMessage[] = [
+    makeMsg(
+      'm1',
+      'TASK_ASSIGN',
+      'MAIN_COORDINATOR',
+      'task-1-research',
+      'Assign research on src/router.ts',
+      'Inspect src/router.ts and dependencies. '.repeat(25)
+    ),
+    makeMsg(
+      'm2',
+      'RESULT',
+      'RESEARCH_AGENT',
+      'task-1-research',
+      'Completed research on src/router.ts',
+      'Found 4 exported symbols in src/router.ts. '.repeat(25)
+    ),
+    makeMsg(
+      'm3',
+      'TASK_ASSIGN',
+      'MAIN_COORDINATOR',
+      'task-2-coding',
+      'Implement token bucket in src/limiter.ts',
+      'Write rate limiter logic in src/limiter.ts. '.repeat(25)
+    ),
+    makeMsg(
+      'm4',
+      'FILE_CONFLICT',
+      'CODING_AGENT',
+      'task-2-coding',
+      'SHA-256 conflict detected on src/limiter.ts',
+      'Concurrent reader lock active on src/limiter.ts. '.repeat(20)
+    ),
+    makeMsg(
+      'm5',
+      'RESULT',
+      'CODING_AGENT',
+      'task-2-coding',
+      'Implemented src/limiter.ts after resolving lock',
+      'Wrote src/limiter.ts cleanly. '.repeat(25)
+    ),
+    // Paired task-3-debugging right at the keepRecentCount boundary (index 5 & 6 of 10)
+    makeMsg(
+      'm6',
+      'TASK_ASSIGN',
+      'MAIN_COORDINATOR',
+      'task-3-debugging',
+      'Verify edge cases in src/limiter.ts',
+      'Check negative token counts in src/limiter.ts.'
+    ),
+    makeMsg(
+      'm7',
+      'RESULT',
+      'DEBUGGING_AGENT',
+      'task-3-debugging',
+      'Verified edge cases in src/limiter.ts',
+      'Added Math.max(0, tokens) guard in src/limiter.ts.'
+    ),
+    makeMsg(
+      'm8',
+      'TASK_ASSIGN',
+      'MAIN_COORDINATOR',
+      'task-4-testing',
+      'Run node --test src/limiter.test.ts',
+      'Execute unit test suite.'
+    ),
+    makeMsg(
+      'm9',
+      'RESULT',
+      'TESTING_AGENT',
+      'task-4-testing',
+      'All 5 unit tests passed in src/limiter.test.ts',
+      'TAP pass 5, fail 0.'
+    ),
+    makeMsg(
+      'm10',
+      'RESULT',
+      'SECURITY_AUDIT_AGENT',
+      'task-5-security',
+      'Zero secret leaks in git diff',
+      'Audited all changes.'
+    ),
+  ];
+
+  // 1. When maxTokens is higher than total tokens, returns history unchanged
+  const uncompacted = compactMessageHistory(history, {
+    maxTokens: 10000,
+    keepRecentCount: 4,
+  });
+  assert.equal(uncompacted.length, history.length);
+
+  // 2. When total tokens exceed maxTokens, compacts older turns into a single PROGRESS summary
+  //    and NEVER splits the m6 (TASK_ASSIGN) / m7 (RESULT) pair for task-3-debugging
+  const totalBefore = estimateTotalTokens(history);
+  const targetMaxTokens = Math.min(700, totalBefore - 200);
+  const compacted = compactMessageHistory(history, {
+    maxTokens: targetMaxTokens,
+    keepRecentCount: 4, // Raw tail of 4 would start at m7 (RESULT of task-3-debugging), which MUST pull in m6 (TASK_ASSIGN of task-3-debugging)
+    goal: 'Build token-bucket rate limiter',
+  });
+
+  assert.ok(compacted.length < history.length);
+  assert.ok(estimateTotalTokens(compacted) <= targetMaxTokens);
+
+  const summaryEntry = compacted[0];
+  assert.equal(summaryEntry.type, 'PROGRESS');
+  assert.ok(summaryEntry.body.includes('Goal:'));
+  assert.ok(summaryEntry.body.includes('Completed Tasks:'));
+  assert.ok(summaryEntry.body.includes('Active Decisions:'));
+  assert.ok(summaryEntry.body.includes('Files Touched:'));
+  assert.ok(summaryEntry.body.includes('Blockers:'));
+
+  // Verify the recent tail is preserved and task-3-debugging's TASK_ASSIGN (m6) was NOT split from its RESULT (m7)
+  const hasM7 = compacted.some((m) => m.id === 'm7');
+  const hasM6 = compacted.some((m) => m.id === 'm6');
+  assert.equal(hasM7, true);
+  assert.equal(hasM6, true);
+  assert.equal(compacted[compacted.length - 1].id, 'm10');
 });

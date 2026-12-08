@@ -27,6 +27,7 @@ import { WorkspaceToolEngine } from '../tools/workspaceTools';
 import { generateRepoMap } from '../tools/repoMap';
 import { captureSnapshot } from '../tools/snapshotStore';
 import { runAutoRepairLoop } from './autoRepair';
+import { compactMessageHistory } from './compaction';
 
 ensureEnvLoaded();
 
@@ -598,6 +599,16 @@ export class EmpireOrchestrator {
     }
 
     const repoMap = generateRepoMap(this.workspaceDir, { maxTokens: 1000 });
+    const compactedHistory = compactMessageHistory(
+      [...this.state.messages].reverse(),
+      { maxTokens: 6000, keepRecentCount: 6, goal }
+    );
+    const historySnippet =
+      compactedHistory.length > 0
+        ? `\nCompacted Bus History (${compactedHistory.length} msgs):\n${compactedHistory
+            .map((m) => `[${m.type}] ${m.fromAgent}: ${m.tldr}`)
+            .join('\n')}`
+        : '';
 
     const planResp = await this.router.complete({
       agent: 'MAIN_COORDINATOR',
@@ -607,7 +618,7 @@ export class EmpireOrchestrator {
         actualFiles.length > 0 ? actualFiles.join(', ') : '(empty workspace)'
       }\nSymbol Repo-Map (~${repoMap.estimatedTokens} tokens):\n${
         repoMap.mapText || '(no symbols yet)'
-      }\nFile Snippets:\n${snippets.join('\n')}`,
+      }${historySnippet}\nFile Snippets:\n${snippets.join('\n')}`,
       preferredProvider: provider,
       preferredModel: model,
       expectJson: true,
@@ -1040,11 +1051,22 @@ export class EmpireOrchestrator {
     const repoMapBlock = repoMap.mapText
       ? `\nWorkspace Symbol Repo-Map (${repoMap.symbolCount} symbols, ~${repoMap.estimatedTokens} tokens):\n${repoMap.mapText}`
       : '';
+    const compactedHistory = compactMessageHistory(
+      [...this.state.messages].reverse(),
+      { maxTokens: 6000, keepRecentCount: 6, goal: this.state.goal }
+    );
+    const historyBlock =
+      compactedHistory.length > 0
+        ? `\nCompacted Bus Context (${compactedHistory.length} msgs):\n${compactedHistory
+            .slice(-4)
+            .map((m) => `[${m.type}] ${m.fromAgent}: ${m.tldr}`)
+            .join('\n')}`
+        : '';
 
     if (!isFileWritingAgent) {
       return {
         systemPrompt: `You are ${agentMeta.name} (${agentMeta.role}). Scope: ${agentMeta.allowedScopeDescription}. Format response with TLDR: (<=200 chars) and BODY: (<=3500 chars).`,
-        userPrompt: `Goal: ${this.state.goal}\nTask: ${task.title} - ${task.description}\nWorkspace Files: ${currentFilesList.join(', ') || '(none)'}${repoMapBlock}\nWorkspace Context:\n${fileContextSnippets.join('\n\n')}`,
+        userPrompt: `Goal: ${this.state.goal}\nTask: ${task.title} - ${task.description}\nWorkspace Files: ${currentFilesList.join(', ') || '(none)'}${repoMapBlock}${historyBlock}\nWorkspace Context:\n${fileContextSnippets.join('\n\n')}`,
         expectJson: false,
       };
     }

@@ -4,6 +4,18 @@ All notable changes to **PocketSwarm** will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-07
+
+### Added (Phase 2C — Context Compaction, Lean Cleanup & Public Launch Polish)
+- **Pi-Style Token-Budget Context Compaction (`src/orchestrator/compaction.ts`)**:
+  - Inspired by `earendil-works/pi`: estimates message history tokens (~4 chars/token) and preserves the newest `keepRecentCount` (default `6`) messages when total tokens exceed `maxTokens` (default `6,000`).
+  - Never splits a `TASK_ASSIGN` / `RESULT` pair or `FILE_CONFLICT` alert from its context, summarizing older turns into a single compact `PROGRESS` summary entry (`Goal`, `Completed Tasks`, `Active Decisions`, `Files Touched`, `Blockers`).
+  - Wired into Main Coordinator and Worker prompts in `src/orchestrator/dagEngine.ts` to protect free-tier TPM quotas and mobile RAM during long sessions.
+- **Lean Dependency Cleanup**:
+  - Removed unused `@google/genai` SDK dependency (since `providerRouter.ts` uses zero-dependency native `fetch` adapters directly), shrinking Android Termux `npm install` footprint.
+- **v2.0.0 Documentation & Hardware Benchmarks**:
+  - Updated `README.md` with verified Samsung Galaxy A17 5G (`android/arm64`, Node `v24.17.0`, `81.9 MB RSS`, `12.9 MB V8 Heap`) benchmarks and 5 core v2.0 engineering breakthroughs.
+
 ## [1.2.0] - 2026-12-07
 
 ### Added (Phase 2B — Crash-Safe Time-Travel Snapshots & Closed-Loop Auto-Repair)
