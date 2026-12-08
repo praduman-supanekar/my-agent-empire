@@ -136,12 +136,6 @@ export function runSandboxedNodeTest(
     nodeArgs.push(`--allow-fs-read=${resolvedWorkspace}`);
   }
 
-  // Support ES Modules cleanly inside isolated temp folders that don't have their own package.json
-  const major = Number((process.versions.node || '22').split('.')[0]);
-  if (major >= 22) {
-    nodeArgs.push('--experimental-default-type=module');
-  }
-
   nodeArgs.push(targetAbs);
 
   const proc = spawnSync(process.execPath, nodeArgs, {
