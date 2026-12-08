@@ -21,6 +21,10 @@ import {
 } from '../tools/workspaceTools';
 import { SEVEN_AGENTS } from '../types/empire';
 import type { TaskNode } from '../types/empire';
+import {
+  formatBenchmarkMarkdown,
+  runPocketSwarmBenchmark,
+} from '../bench';
 
 test('1. Strictly 7 canonical agents exist and Read-Only agents cannot mutate or run shell', () => {
   const agentKeys = Object.keys(SEVEN_AGENTS);
@@ -555,4 +559,19 @@ test('8. Live provider execution mode writes structured JSON files (e.g. calcula
     }
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('9. PocketSwarm real benchmark script measures live RSS/Heap memory, Risk Gate throughput, and 7-Agent DAG latency', async () => {
+  const metrics = await runPocketSwarmBenchmark();
+  assert.ok(metrics.rssMb > 0);
+  assert.ok(metrics.heapUsedMb > 0);
+  assert.equal(metrics.riskGateEvalCount, 1000);
+  assert.ok(metrics.riskGateOpsPerSec > 500);
+  assert.ok(metrics.dagLatencyMs > 0);
+  assert.equal(metrics.dagTasksCompleted, 6);
+
+  const md = formatBenchmarkMarkdown(metrics);
+  assert.ok(md.includes('PocketSwarm v1.0.0 — Real Runtime Benchmark'));
+  assert.ok(md.includes('4-Tier Risk Gate Throughput'));
+  assert.ok(md.includes('7-Agent Mock DAG Latency'));
 });

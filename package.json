@@ -1,8 +1,13 @@
 {
-  "name": "react-example",
+  "name": "pocket-swarm",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "Lightweight 7-agent coding orchestrator with SHA-256 file locking, 4-tier blast-radius risk gating, and free-tier failover — built for Android Termux (ARM64) and desktop.",
   "type": "module",
+  "bin": {
+    "pocket-swarm": "./cli.mjs"
+  },
   "scripts": {
     "dev": "tsx server.ts",
     "start": "tsx server.ts",
@@ -10,7 +15,8 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/tests/empire.test.ts"
+    "test": "tsx --test src/tests/empire.test.ts",
+    "bench": "tsx src/bench.ts"
   },
   "dependencies": {
     "@google/genai": "^3.7.0",

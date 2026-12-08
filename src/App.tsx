@@ -254,7 +254,7 @@ export default function App() {
           }}
           className="text-base sm:text-lg font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0"
         >
-          MY AGENT EMPIRE
+          PocketSwarm
         </a>
 
         {/* Zone 2: 5 concise single-line text navigation links */}
@@ -361,7 +361,7 @@ export default function App() {
                 className="text-xl sm:text-2xl font-bold text-slate-100 tracking-tight"
                 style={{ textWrap: 'balance' }}
               >
-                Multi-Agent Coding Orchestration Runtime
+                PocketSwarm · 7-Agent Coding Orchestrator
               </h1>
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-400 mt-1.5 font-mono tabular-nums">
                 <span>Status: {state?.status || 'READY'}</span>
@@ -589,7 +589,7 @@ export default function App() {
             providers={providers}
             metrics={providerMetrics}
             selectedProvider={state?.selectedProvider || 'auto'}
-            selectedModel={state?.selectedModel || 'gemini-2.5-flash'}
+            selectedModel={state?.selectedModel || 'gemini-3.5-flash-lite'}
             onSelectProvider={handleSelectProvider}
             onSimulateFailover={handleSimulateFailover}
           />
@@ -607,7 +607,7 @@ export default function App() {
       {/* Clean Quiet Footer */}
       <footer className="border-t border-slate-900 px-4 sm:px-6 py-4 text-xs text-slate-500 flex flex-col sm:flex-row items-center justify-between gap-2">
         <div>
-          MY AGENT EMPIRE · 7-Agent Coordinator-to-Worker Architecture · Real Workspace Mode
+          PocketSwarm v1.0.0 · 7-Agent Coordinator-to-Worker Architecture · Real Workspace Mode
         </div>
         <div className="font-mono">
           State Persistence: ./data/state.json · Headless Entrypoint: node cli.mjs

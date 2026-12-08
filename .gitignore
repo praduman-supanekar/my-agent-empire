@@ -4,5 +4,10 @@ dist/
 coverage/
 .DS_Store
 *.log
+.env
 .env*
 !.env.example
+data/state.json
+data/*.tmp
+workspace/*
+!workspace/.gitkeep
