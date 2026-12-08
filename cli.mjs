@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 /**
- * PocketSwarm v1.2.0 — Lightweight 7-Agent Coding Swarm CLI (`cli.mjs`)
+ * PocketSwarm v3.0.0 — Lightweight 7-Agent Coding Swarm CLI (`cli.mjs`)
  * Runs on Android Termux (ARM64, Node.js 22+) & Desktop without Docker.
  *
  * Usage:
  *   node cli.mjs                                           # Interactive 40-col Termux menu
  *   node cli.mjs --goal "<task>" [--workspace <dir>] [--provider <auto|gemini|groq|openrouter|github|mock>]
+ *   node cli.mjs --mcp-stdio [--workspace <dir>]           # Run JSON-RPC 2.0 MCP Server over stdin/stdout
  *   node cli.mjs --history [--workspace <dir>]             # List SHA-256 time-travel snapshots
  *   node cli.mjs --diff <stepId> [--workspace <dir>]       # Show workspace changes since snapshot
  *   node cli.mjs --undo <stepId> [--workspace <dir>]       # Restore workspace to snapshot stepId
@@ -45,9 +46,9 @@ function getPackageVersion() {
   try {
     const pkgPath = path.resolve(process.cwd(), 'package.json');
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-    return pkg.version || '1.2.0';
+    return pkg.version || '3.0.0';
   } catch {
-    return '1.2.0';
+    return '3.0.0';
   }
 }
 
@@ -283,6 +284,42 @@ async function runInteractiveMenu() {
   }
 }
 
+function runMcpStdio(wsDir) {
+  const inlineMcp = `
+import readline from 'node:readline';
+import { WorkspaceToolEngine } from './src/tools/workspaceTools';
+import { handleMcpJsonRpc } from './src/protocols/a2aAndMcp';
+
+const tools = new WorkspaceToolEngine({ workspaceDir: ${JSON.stringify(wsDir)} });
+const rl = readline.createInterface({ input: process.stdin, terminal: false });
+
+rl.on('line', (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  try {
+    const req = JSON.parse(trimmed);
+    const res = handleMcpJsonRpc(req, tools);
+    process.stdout.write(JSON.stringify(res) + '\\n');
+  } catch (err) {
+    process.stdout.write(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32700, message: err instanceof Error ? err.message : 'Parse error' },
+      }) + '\\n'
+    );
+  }
+});
+`;
+  runViaTsx(['-e', inlineMcp]);
+}
+
+const workspaceDir = getArgValue('--workspace', './workspace');
+
+if (args.includes('--mcp-stdio')) {
+  runMcpStdio(workspaceDir);
+}
+
 printBanner();
 
 if (args.length === 0) {
@@ -295,6 +332,7 @@ if (args.includes('--help') || args.includes('-h')) {
 Usage:
   node cli.mjs                                           (Interactive 40-col Termux Menu)
   node cli.mjs --goal "<task>" [--workspace <dir>] [--provider <auto|gemini|groq|openrouter|github|mock>]
+  node cli.mjs --mcp-stdio [--workspace <dir>]           (Run JSON-RPC 2.0 MCP Server over stdin/stdout)
   node cli.mjs --history [--workspace <dir>]             (List SHA-256 content-addressed snapshots)
   node cli.mjs --diff <stepId> [--workspace <dir>]       (Compare current workspace vs snapshot)
   node cli.mjs --undo <stepId> [--workspace <dir>]       (Time-travel restore workspace to stepId)
@@ -307,6 +345,7 @@ Options:
   --goal <text>        Coding goal for Main Coordinator Agent to decompose into a 7-agent DAG
   --workspace <path>   Target workspace directory (default: ./workspace)
   --provider <id>      AI provider mode: auto | gemini | groq | openrouter | github | mock
+  --mcp-stdio          Launch stdio JSON-RPC 2.0 Model Context Protocol (MCP) tool server
   --history            List captured SHA-256 snapshots in <workspace>/.pocket-swarm/snapshots
   --diff <stepId>      Show added, modified, and deleted files since <stepId>
   --undo <stepId>      Atomically restore workspace files to <stepId>
@@ -318,8 +357,6 @@ Options:
 `);
   process.exit(0);
 }
-
-const workspaceDir = getArgValue('--workspace', './workspace');
 
 if (args.includes('--history')) {
   runSnapshotAction('history', workspaceDir);

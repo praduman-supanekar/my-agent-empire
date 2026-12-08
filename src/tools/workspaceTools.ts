@@ -18,6 +18,10 @@ import {
   validateSyntaxBeforeSave,
   type SyntaxDiagnosticError,
 } from './syntaxGate';
+import {
+  runSandboxedNodeTest,
+  type SandboxedNodeTestResult,
+} from '../security/nodeSandbox';
 
 const MAX_READ_BYTES = 32 * 1024; // 32 KB cap
 const MAX_CMD_OUTPUT_BYTES = 32 * 1024; // 32 KB cap
@@ -662,6 +666,21 @@ export class WorkspaceToolEngine {
     ownerApproved?: boolean;
   }): RunCommandResult {
     return this.run_command(params);
+  }
+
+  /**
+   * Executes a `.js`/`.mjs`/`.ts` test file inside Node's zero-Docker native permission micro-sandbox
+   * (`--permission` on Node >= 24, `--experimental-permission` on Node 20–23).
+   */
+  public runSandboxedTest(
+    targetFile?: string,
+    timeoutMs?: number
+  ): SandboxedNodeTestResult {
+    return runSandboxedNodeTest({
+      workspaceDir: this.workspaceDir,
+      targetFile,
+      timeoutMs,
+    });
   }
 
   /**

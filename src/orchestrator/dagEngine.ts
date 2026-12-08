@@ -1489,41 +1489,55 @@ Respond ONLY with a valid JSON object matching this exact schema:
           writtenFilesList.push(target);
         }
 
-        // If Testing Agent, execute real `node --test` on the generated test file(s) via WorkspaceToolEngine.runCommand
+        // If Testing Agent, execute real `node --test` inside the Zero-Docker Node Permission Micro-Sandbox for .js/.mjs
         if (task.assignedAgent === 'TESTING_AGENT') {
           const targetTestFile =
             writtenFilesList[0] ||
             task.proposedAction?.targetPath ||
             'src/tests/feature.test.ts';
           const testCmd = `node --test ${targetTestFile}`;
+          const isJsOrMjs =
+            targetTestFile.endsWith('.js') || targetTestFile.endsWith('.mjs');
 
-          const cmdRes = this.tools.runCommand({
-            cmd: testCmd,
-            cwd: '.',
-            agent: 'TESTING_AGENT',
-            actionType: 'RUN_TEST',
-            ownerApproved: bypassTier2BecauseOwnerApproved,
-          });
+          let passed = 0;
+          let failed = 0;
+          let finalTestOutput = '';
 
-          const passMatch = cmdRes.combinedOutput.match(
-            /(?:# pass\s+(\d+)|ℹ pass\s+(\d+))/i
-          );
-          const failMatch = cmdRes.combinedOutput.match(
-            /(?:# fail\s+(\d+)|ℹ fail\s+(\d+))/i
-          );
-          let passed = passMatch
-            ? Number(passMatch[1] || passMatch[2])
-            : cmdRes.ok
-            ? 1
-            : 0;
-          let failed = failMatch
-            ? Number(failMatch[1] || failMatch[2])
-            : cmdRes.ok
-            ? 0
-            : 1;
-          let finalTestOutput =
-            cmdRes.combinedOutput ||
-            `Executed "${testCmd}" (exit code ${cmdRes.exitCode ?? 0})`;
+          if (isJsOrMjs) {
+            const sbRes = this.tools.runSandboxedTest(targetTestFile);
+            passed = sbRes.passed;
+            failed = sbRes.failed;
+            finalTestOutput =
+              sbRes.combinedOutput ||
+              `Executed sandboxed "${testCmd}" (${sbRes.permissionFlag}, exit code ${sbRes.exitCode ?? 0})`;
+          } else {
+            const cmdRes = this.tools.runCommand({
+              cmd: testCmd,
+              cwd: '.',
+              agent: 'TESTING_AGENT',
+              actionType: 'RUN_TEST',
+              ownerApproved: bypassTier2BecauseOwnerApproved,
+            });
+            const passMatch = cmdRes.combinedOutput.match(
+              /(?:# pass\s+(\d+)|ℹ pass\s+(\d+))/i
+            );
+            const failMatch = cmdRes.combinedOutput.match(
+              /(?:# fail\s+(\d+)|ℹ fail\s+(\d+))/i
+            );
+            passed = passMatch
+              ? Number(passMatch[1] || passMatch[2])
+              : cmdRes.ok
+              ? 1
+              : 0;
+            failed = failMatch
+              ? Number(failMatch[1] || failMatch[2])
+              : cmdRes.ok
+              ? 0
+              : 1;
+            finalTestOutput =
+              cmdRes.combinedOutput ||
+              `Executed "${testCmd}" (exit code ${cmdRes.exitCode ?? 0})`;
+          }
 
           // Trigger Closed-Loop Auto-Repair Debugger when TESTING_AGENT detects failures in live mode
           if (liveMode && failed > 0) {

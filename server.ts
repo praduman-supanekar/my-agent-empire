@@ -10,6 +10,12 @@ import { evaluateRiskGate } from './src/security/riskGate';
 import { runDiagnosticSuite } from './src/diagnostics';
 import { SEVEN_AGENTS } from './src/types/empire';
 import type { AgentRole, ProposedAction, ProviderId } from './src/types/empire';
+import {
+  buildA2AAgentCard,
+  handleA2ATaskJsonRpc,
+  handleMcpJsonRpc,
+  type JsonRpcRequest,
+} from './src/protocols/a2aAndMcp';
 
 try {
   const envFile = path.resolve(process.cwd(), '.env');
@@ -259,6 +265,30 @@ async function startServer() {
     }
     const state = await sharedOrchestrator.triggerSafetyDemo(mode);
     res.json({ state });
+  });
+
+  // 10. Linux Foundation A2A v1.0.0 Agent Card & Task Endpoint
+  app.get('/.well-known/agent-card.json', (req, res) => {
+    const baseUrl =
+      process.env.APP_URL || `${req.protocol}://${req.get('host') || 'localhost:3000'}`;
+    res.json(buildA2AAgentCard(baseUrl));
+  });
+
+  app.post('/api/a2a/tasks', async (req, res) => {
+    const rpcResponse = await handleA2ATaskJsonRpc(
+      req.body as JsonRpcRequest,
+      sharedOrchestrator
+    );
+    res.json(rpcResponse);
+  });
+
+  // 11. Mini MCP JSON-RPC 2.0 Server/Bridge Endpoint
+  app.post('/api/mcp', (req, res) => {
+    const rpcResponse = handleMcpJsonRpc(
+      req.body as JsonRpcRequest,
+      sharedOrchestrator.getToolEngine()
+    );
+    res.json(rpcResponse);
   });
 
   // Vite middleware for development, static dist for production

@@ -35,6 +35,14 @@ import {
   compactMessageHistory,
   estimateTotalTokens,
 } from '../orchestrator/compaction';
+import {
+  getNodePermissionFlag,
+  runSandboxedNodeTest,
+} from '../security/nodeSandbox';
+import {
+  buildA2AAgentCard,
+  handleMcpJsonRpc,
+} from '../protocols/a2aAndMcp';
 import type { BusMessage } from '../types/empire';
 
 test('1. Strictly 7 canonical agents exist and Read-Only agents cannot mutate or run shell', () => {
@@ -1098,3 +1106,183 @@ test('15. Pi-Style Context Compaction (compactMessageHistory) preserves recent m
   assert.equal(hasM6, true);
   assert.equal(compacted[compacted.length - 1].id, 'm10');
 });
+
+test('16. Zero-Docker Node Native Permission Micro-Sandbox (runSandboxedNodeTest) executes valid workspace tests cleanly AND blocks reading files outside workspaceDir with ERR_ACCESS_DENIED', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'empire-sandbox-root-'));
+  const workspaceDir = path.join(tmpRoot, 'isolated-ws');
+  const outsideSecretPath = path.join(tmpRoot, 'outside-secret.txt');
+
+  try {
+    fs.mkdirSync(workspaceDir, { recursive: true });
+    fs.writeFileSync(outsideSecretPath, 'TOP_SECRET_OUTSIDE_WORKSPACE', 'utf8');
+
+    // Verify Node version permission flag detection
+    assert.equal(getNodePermissionFlag(24), '--permission');
+    assert.equal(getNodePermissionFlag(22), '--experimental-permission');
+
+    // 1. Valid workspace test inside workspaceDir passes cleanly inside the Node permission sandbox
+    fs.writeFileSync(
+      path.join(workspaceDir, 'math.mjs'),
+      'export function square(n) { return n * n; }\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(workspaceDir, 'valid.test.mjs'),
+      'import test from "node:test";\nimport assert from "node:assert/strict";\nimport { square } from "./math.mjs";\n\ntest("square inside sandbox works", () => {\n  assert.equal(square(7), 49);\n});\n',
+      'utf8'
+    );
+
+    const validResult = runSandboxedNodeTest({
+      workspaceDir,
+      targetFile: 'valid.test.mjs',
+    });
+    assert.equal(validResult.exitCode, 0, `Expected exit 0, got: ${validResult.stderr}\n${validResult.stdout}`);
+    assert.equal(validResult.passed, 1);
+    assert.equal(validResult.failed, 0);
+    assert.equal(validResult.blockedByPermissionSandbox, false);
+
+    // 2. Malicious test attempting to read outside workspaceDir is blocked by Node's OS/runtime permission model (ERR_ACCESS_DENIED)
+    fs.writeFileSync(
+      path.join(workspaceDir, 'malicious.test.mjs'),
+      `import test from "node:test";\nimport fs from "node:fs";\n\ntest("attempt unauthorized host read", () => {\n  const leak = fs.readFileSync(${JSON.stringify(outsideSecretPath)}, "utf8");\n  if (leak) throw new Error("Should not have been able to read outside workspace");\n});\n`,
+      'utf8'
+    );
+
+    const blockedResult = runSandboxedNodeTest({
+      workspaceDir,
+      targetFile: 'malicious.test.mjs',
+    });
+    assert.notEqual(blockedResult.exitCode, 0);
+    assert.equal(blockedResult.blockedByPermissionSandbox, true);
+    const combinedOutput = `${blockedResult.stdout}\n${blockedResult.stderr}`;
+    assert.ok(
+      combinedOutput.includes('ERR_ACCESS_DENIED') ||
+        combinedOutput.includes('Access to this API has been restricted'),
+      `Expected ERR_ACCESS_DENIED in sandbox output, got: ${combinedOutput}`
+    );
+    assert.equal(
+      combinedOutput.includes('TOP_SECRET_OUTSIDE_WORKSPACE'),
+      false
+    );
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('17. Linux Foundation A2A v1.0.0 Agent Card (buildA2AAgentCard) exposes PocketSwarm v3.0.0 metadata and all 7 canonical agent skills', () => {
+  const card = buildA2AAgentCard('http://localhost:3000');
+
+  assert.equal(card.name, 'PocketSwarm');
+  assert.equal(card.version, '3.0.0');
+  assert.equal(card.protocolVersion, '1.0.0');
+  assert.equal(card.url, 'http://localhost:3000');
+  assert.equal(card.endpoints.tasks, 'http://localhost:3000/api/a2a/tasks');
+  assert.equal(card.endpoints.mcp, 'http://localhost:3000/api/mcp');
+  assert.equal(card.capabilities.streaming, false);
+  assert.equal(card.capabilities.stateTransitionHistory, true);
+  assert.equal(card.capabilities.nodePermissionMicroSandbox, true);
+  assert.equal(card.skills.length, 7);
+
+  const skillRoles = card.skills.map((s) => s.role);
+  for (const role of Object.keys(SEVEN_AGENTS)) {
+    assert.ok(skillRoles.includes(role as any), `Missing A2A skill for ${role}`);
+  }
+});
+
+test('18. Model Context Protocol (MCP) JSON-RPC 2.0 Bridge (handleMcpJsonRpc) handles initialize, tools/list, and tools/call while blocking Tier 3 catastrophic paths via Risk Gate', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'empire-mcp-test-'));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, 'service.ts'),
+      'export function runService(id: string): string {\n  return `ok:${id}`;\n}\n',
+      'utf8'
+    );
+    const toolEngine = new WorkspaceToolEngine({ workspaceDir: tmpDir });
+
+    // 1. initialize
+    const initRes = handleMcpJsonRpc(
+      { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} },
+      toolEngine
+    );
+    assert.equal(initRes.error, undefined);
+    const initPayload = initRes.result as {
+      protocolVersion: string;
+      serverInfo: { name: string; version: string };
+    };
+    assert.equal(initPayload.serverInfo.name, 'pocket-swarm-mcp');
+    assert.equal(initPayload.serverInfo.version, '3.0.0');
+
+    // 2. tools/list
+    const listRes = handleMcpJsonRpc(
+      { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+      toolEngine
+    );
+    assert.equal(listRes.error, undefined);
+    const toolsList = (listRes.result as { tools: Array<{ name: string }> }).tools;
+    const toolNames = toolsList.map((t) => t.name);
+    assert.deepEqual(toolNames, [
+      'repo_map',
+      'read_file',
+      'patch_file',
+      'snapshot_diff',
+      'risk_check',
+    ]);
+
+    // 3. tools/call -> repo_map
+    const repoMapRes = handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'repo_map', arguments: { maxTokens: 500 } },
+      },
+      toolEngine
+    );
+    assert.equal(repoMapRes.error, undefined);
+    const repoMapBody = JSON.parse(
+      (repoMapRes.result as { content: Array<{ text: string }> }).content[0].text
+    );
+    assert.equal(repoMapBody.fileCount, 1);
+    assert.ok(repoMapBody.mapText.includes('runService'));
+
+    // 4. tools/call -> risk_check on Tier 3 catastrophic command returns HARD_BLOCK error
+    const riskCheckRes = handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: {
+          name: 'risk_check',
+          arguments: { actionType: 'SHELL_CMD', command: 'rm -rf /' },
+        },
+      },
+      toolEngine
+    );
+    assert.ok(riskCheckRes.error);
+    assert.equal(riskCheckRes.error?.code, -32003);
+    assert.ok(riskCheckRes.error?.message.includes('Tier 3 Catastrophic Hard Block'));
+    const riskEval = riskCheckRes.error?.data as { tier: number; decision: string };
+    assert.equal(riskEval.tier, 3);
+    assert.equal(riskEval.decision, 'HARD_BLOCK');
+
+    // 5. tools/call -> read_file on Tier 3 catastrophic path (~/.ssh/id_rsa) is blocked
+    const blockedReadRes = handleMcpJsonRpc(
+      {
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'tools/call',
+        params: {
+          name: 'read_file',
+          arguments: { relPath: '~/.ssh/id_rsa' },
+        },
+      },
+      toolEngine
+    );
+    assert.ok(blockedReadRes.error);
+    assert.equal(blockedReadRes.error?.code, -32003);
+    assert.ok(blockedReadRes.error?.message.includes('Tier 3 Risk Gate Hard Block'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

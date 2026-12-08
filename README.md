@@ -1,38 +1,41 @@
 <div align="center">
 
-# PocketSwarm v2.0.0
+# PocketSwarm v3.0.0
 
 **Lightweight 7-Agent Coding Swarm for Android Termux & Desktop — ₹0 / $0 Cost**
 
 [![CI Status](https://github.com/praduman-supanekar/pocket-swarm/actions/workflows/ci.yml/badge.svg)](https://github.com/praduman-supanekar/pocket-swarm/actions/workflows/ci.yml)
-[![Version: 2.0.0](https://img.shields.io/badge/Version-2.0.0-brightgreen.svg)](./CHANGELOG.md)
+[![Version: 3.0.0](https://img.shields.io/badge/Version-3.0.0-brightgreen.svg)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Node.js 22+](https://img.shields.io/badge/Node.js-22%2B-339933.svg)](https://nodejs.org/)
 [![Termux ARM64 Verified](https://img.shields.io/badge/Termux-ARM64%20Verified%20(81.9%20MB%20RSS)-00C853.svg)](#real-hardware-benchmarks-galaxy-a17-5g--desktop)
+[![Protocols: A2A v1.0 + MCP](https://img.shields.io/badge/Protocols-A2A%20v1.0%20%2B%20MCP-purple.svg)](#open-agent-protocol-interoperability-a2a--mcp)
 [![Cost: $0 / ₹0 Free-Tier First](https://img.shields.io/badge/Cost-%240%20%2F%20%E2%82%B90%20Free--Tier%20First-orange.svg)](#free-tier-api-setup-0--0)
 
 </div>
 
 ---
 
-**PocketSwarm** is a production-grade, one-level 7-agent coding orchestrator engineered to run locally on a **6 GB RAM Android phone (Termux ARM64)** or any desktop without Docker, heavy vector databases, or paid API lock-in. Verified on real mobile hardware (**Samsung Galaxy A17 5G**, `android/arm64`, Node `v24.17.0`) at just **`81.9 MB RSS`** and **`12.9 MB V8 Heap`**, it combines **SHA-256 optimistic file locking**, a **4-Tier Blast-Radius Risk Gate**, **time-travel blob snapshots**, **closed-loop auto-repair**, and **automatic free-tier LLM failover** (`Gemini -> Groq -> OpenRouter Free -> GitHub Models -> Local llama.cpp -> Mock`).
+**PocketSwarm v3.0.0** is a production-grade, one-level 7-agent coding orchestrator engineered to run locally on a **6 GB RAM Android phone (Termux ARM64)** or any desktop without Docker, heavy vector databases, or paid API lock-in. Verified on real mobile hardware (**Samsung Galaxy A17 5G**, `android/arm64`, Node `v24.17.0`) at just **`81.9 MB RSS`** and **`12.9 MB V8 Heap`**, it combines a **Zero-Docker Node Native Permission Micro-Sandbox (`--permission`)**, **Linux Foundation A2A v1.0.0 + MCP JSON-RPC 2.0 interoperability**, **SHA-256 optimistic file locking**, a **4-Tier Blast-Radius Risk Gate**, **time-travel blob snapshots**, **closed-loop auto-repair**, and **automatic free-tier LLM failover** (`Gemini -> Groq -> OpenRouter Free -> GitHub Models -> Local llama.cpp -> Mock`).
 
 ---
 
-## 5 Core v2.0 Engineering Breakthroughs
+## 6 Core v3.0 Engineering Breakthroughs
 
-PocketSwarm v2.0 solves the biggest reliability and resource bottlenecks in existing multi-agent coding tools:
+PocketSwarm v3.0 solves the biggest security, reliability, and resource bottlenecks in existing multi-agent coding tools:
 
-1. **Zero-Compile TS Symbol Repo-Map + Surgical `SEARCH/REPLACE` (`src/tools/repoMap.ts`, `src/tools/patchEngine.ts`)**
+1. **Zero-Docker Node Native Permission Micro-Sandbox (`src/security/nodeSandbox.ts`)**
+   *Real OS/runtime isolation on Android Termux without Docker or root.* Auto-detects Node 24+ (`--permission`) and Node 20–23 (`--experimental-permission`) to execute untrusted generated test scripts inside a deny-by-default Node permission sandbox (`--allow-fs-read=<workspaceDir>` only, zero `--allow-child-process` or `--allow-worker`, and scrubbed child `process.env`). Any attempt by generated test code to read `$HOME`, `~/.ssh`, `~/.termux`, or files outside the workspace fails immediately with `ERR_ACCESS_DENIED`.
+2. **Linux Foundation A2A v1.0.0 Agent Card + Mini MCP Server Bridge (`src/protocols/a2aAndMcp.ts`)**
+   *Zero-dependency open protocol interoperability.* Publishes a standards-compliant A2A v1.0.0 Agent Card at `GET /.well-known/agent-card.json` (plus `POST /api/a2a/tasks` for `tasks/send` and `tasks/get`) and an MCP JSON-RPC 2.0 tool server at `POST /api/mcp` and `node cli.mjs --mcp-stdio` exposing `repo_map`, `read_file`, `patch_file`, `snapshot_diff`, and `risk_check`.
+3. **Zero-Compile TS Symbol Repo-Map + Surgical `SEARCH/REPLACE` (`src/tools/repoMap.ts`, `src/tools/patchEngine.ts`)**
    *Aider-inspired, zero native C++ `tree-sitter` builds.* Walks the workspace jail to extract JS/TS, Python, and Rust symbol signatures with line numbers, ranks files by cross-file reference frequency within a strict ~1,000-token budget, and applies exact or whitespace-normalized `SEARCH/REPLACE` patches while rejecting missing or ambiguous blocks cleanly.
-2. **Pre-Save ACI Syntax Gate (`src/tools/syntaxGate.ts`)**
+4. **Pre-Save ACI Syntax Gate (`src/tools/syntaxGate.ts`)**
    *SWE-agent ACI-inspired.* Synchronously validates `.json` (`JSON.parse`) and `.js`/`.mjs`/`.cjs`/`.ts` syntax in `<10ms` before writing to disk. If an LLM proposes broken syntax, the write is rejected before touching disk so the original file remains 100% intact.
-3. **Crash-Safe SHA-256 Content-Addressed Blobs (`src/tools/snapshotStore.ts`)**
+5. **Crash-Safe SHA-256 Content-Addressed Blobs (`src/tools/snapshotStore.ts`)**
    *Outperforms shadow-git trackers.* Never touches, renames, or locks the user's `.git` directory (avoiding `.git_disabled` / `index.lock` repo corruption) and works identically in non-Git folders. Deduplicates file blobs under `.pocket-swarm/snapshots/blobs/<sha256>` with atomic `steps.json` manifests for instant `--history`, `--diff`, and `--undo` time travel.
-4. **Closed-Loop Auto-Repair + Automatic Safety Rollback (`src/orchestrator/autoRepair.ts`)**
-   *Test fail -> Surgical fix -> Re-test -> Revert if worse.* When `TESTING_AGENT` detects failing `node --test` assertions, `DEBUGGING_AGENT` captures a `pre-repair` snapshot, applies a surgical patch guarded by `syntaxGate`, and re-runs `node --test`. If failures increase, PocketSwarm automatically rolls back to the pre-repair snapshot.
-5. **Pi-Style Context Compaction + 4-Tier Blast-Radius Risk Gate + ₹0 Free-Tier Failover (`src/orchestrator/compaction.ts`, `src/security/riskGate.ts`, `src/providers/providerRouter.ts`)**
-   *`earendil-works/pi`-inspired.* Compresses older bus turns into a structured `PROGRESS` summary (`Goal`, `Completed Tasks`, `Active Decisions`, `Files Touched`, `Blockers`) without ever splitting a `TASK_ASSIGN` / `RESULT` pair or `FILE_CONFLICT` alert from its context, keeping long sessions inside free-tier TPM limits.
+6. **Closed-Loop Auto-Repair + Pi-Style Context Compaction (`src/orchestrator/autoRepair.ts`, `src/orchestrator/compaction.ts`)**
+   *Test fail -> Sandboxed surgical fix -> Re-test -> Auto-Rollback if worse.* `DEBUGGING_AGENT` captures a `pre-repair` snapshot before applying surgical fixes and automatically rolls back if test failures increase, while Pi-style token-budget compaction summarizes older turns into a `PROGRESS` entry without splitting `TASK_ASSIGN` / `RESULT` pairs.
 
 ---
 
@@ -42,20 +45,21 @@ PocketSwarm enforces a strict **one-level Coordinator-to-Worker** topology. Work
 
 ```mermaid
 flowchart TD
-    Owner(["👤 Human Owner (CLI / Mobile Web UI)"])
+    Owner(["👤 Human Owner / A2A Client / MCP Host"])
     Coord["🧠 1. Main Coordinator Agent<br/>Task DAG · Repo-Map · Pi Context Compaction"]
 
     subgraph Workers["6 Specialized Worker Agents (Strictly 1-Level)"]
         R["🔍 2. Research Agent<br/>(READ-ONLY · Symbol Repo-Map)"]
         C["⚡ 3. Coding Agent<br/>(Scoped write_paths · Surgical Patch)"]
         D["🛠️ 4. Debugging Agent<br/>(Closed-Loop Auto-Repair + Rollback)"]
-        T["🧪 5. Testing Agent<br/>(Writes & Runs real node --test)"]
+        T["🧪 5. Testing Agent<br/>(Zero-Docker Node --permission Sandbox)"]
         S["🛡️ 6. Security Audit Agent<br/>(READ-ONLY · Diff & Secret Scanner)"]
         Doc["📝 7. Documentation Agent<br/>(Scoped *.md & docs/** only)"]
     end
 
-    subgraph Guardrails["Deterministic Safety & Time-Travel Engine"]
+    subgraph Guardrails["Deterministic Safety, Sandbox & Time-Travel Engine"]
         Jail["🔒 Workspace Jail · SHA-256 Optimistic Locks · Pre-Save Syntax Gate"]
+        Sandbox["🛡️ Node Native Permission Sandbox (--permission --allow-fs-read=<ws>)"]
         Snap["⏪ SHA-256 Blob Snapshot Store (--history / --diff / --undo)"]
         Gate["🚦 4-Tier Blast-Radius Risk Gate + Child Env Secret Scrubbing"]
     end
@@ -64,10 +68,10 @@ flowchart TD
         Chain["Gemini (gemini-3.5-flash-lite) ➔ Groq (Llama 3.3 70B) ➔ OpenRouter (:free) ➔ GitHub Models ➔ Local llama.cpp ➔ Mock"]
     end
 
-    Owner -->|"Coding Goal / Tier 2 [y/N]"| Coord
+    Owner -->|"CLI / Web / A2A / MCP"| Coord
     Coord -->|"Topological DAG"| R & C & D & T & S & Doc
     R & C & D & T & S & Doc --> Jail
-    Jail --> Snap & Gate
+    Jail --> Sandbox & Snap & Gate
     R & C & D & T & S & Doc --> Chain
 ```
 
@@ -75,15 +79,26 @@ flowchart TD
 
 ## Engineering Architecture Comparison
 
-| Capability | **PocketSwarm (`v2.0.0`)** | Heavy Desktop / Docker Multi-Agent Tools |
+| Capability | **PocketSwarm (`v3.0.0`)** | Heavy Desktop / Docker Multi-Agent Tools |
 | :--- | :--- | :--- |
 | **Measured RAM Footprint** | **`81.9 MB RSS` / `12.9 MB V8 Heap` (Galaxy A17 5G)** | `1.5 GB – 4+ GB RAM` |
-| **Docker / C++ Native Bindings?** | **Zero Docker · Zero C++ `tree-sitter` compile** | Requires Docker daemon & native C++ toolchains |
-| **Android Termux (`android/arm64`)** | **Verified Native (`Node v24.17.0` / `v22+`)** | Fails on mobile ARM64 / no Docker support |
+| **Test Execution Sandbox** | **Zero-Docker Node Native `--permission` Micro-Sandbox** | Requires heavy Docker daemon (unsupported on unrooted Android) |
+| **Open Protocol Support** | **Built-in A2A v1.0.0 (`/.well-known/agent-card.json`) + MCP** | Proprietary internal schemas only |
+| **Android Termux (`android/arm64`)** | **Verified Native (`Node v24.17.0` / `v22+`)** | Fails on mobile ARM64 / C++ `tree-sitter` gyp errors |
 | **Code Editing & Pre-Save Validation** | **Surgical `SEARCH/REPLACE` + `<10ms` Syntax Gate** | Full-file rewrites that can save broken syntax |
 | **Time-Travel Checkpoints** | **Content-Addressed SHA-256 Blobs (Never touches `.git`)** | Shadow-git trackers that can leave `index.lock` |
 | **Broken Test Recovery** | **Closed-Loop Auto-Repair + Auto-Rollback if worse** | Manual re-prompting or unguarded overwrites |
 | **Recurring Monthly API Cost** | **$0 / ₹0 (Free-Tier Auto-Failover + Zero-Key Mock)** | $20–$100+/mo paid API keys required |
+
+---
+
+## Open Agent Protocol Interoperability (A2A + MCP)
+
+PocketSwarm v3.0 natively speaks both **Linux Foundation Agent2Agent (A2A v1.0.0)** and **Anthropic/Linux Foundation Model Context Protocol (MCP JSON-RPC 2.0)** with zero heavyweight SDK dependencies:
+
+- **A2A Agent Discovery**: `GET /.well-known/agent-card.json` returns PocketSwarm's A2A v1.0.0 Agent Card advertising all 7 canonical roles and capabilities.
+- **A2A JSON-RPC Task Dispatch**: `POST /api/a2a/tasks` supports `tasks/send` (`{ goal, provider, workspaceDir }`) and `tasks/get`.
+- **MCP Tool Server (HTTP & Stdio)**: `POST /api/mcp` or `node cli.mjs --mcp-stdio --workspace ./workspace` exposes `initialize`, `tools/list`, and `tools/call` for `repo_map`, `read_file`, `patch_file`, `snapshot_diff`, and `risk_check`.
 
 ---
 
@@ -98,7 +113,7 @@ npm install --no-audit --no-fund
 npm test && npm run bench
 ```
 
-### 2. Run Interactive Termux Menu, Live Coding Goals & Time-Travel Commands
+### 2. Run Interactive Termux Menu, Live Coding Goals, MCP Server & Time-Travel Commands
 
 ```bash
 # Launch interactive 40-column Termux menu
@@ -109,6 +124,9 @@ node cli.mjs \
   --goal "Create a calculator.js and calculator.test.js with add and multiply" \
   --workspace ./workspace/calculator \
   --provider auto
+
+# Run PocketSwarm as a stdio MCP JSON-RPC 2.0 tool server
+node cli.mjs --mcp-stdio --workspace ./workspace/calculator
 
 # Inspect SHA-256 content-addressed snapshots for a workspace
 node cli.mjs --history --workspace ./workspace/calculator
@@ -158,12 +176,12 @@ GITHUB_TOKEN=your_github_token_here
 
 ## 4-Tier Blast-Radius Risk Gate
 
-Every file access and shell command proposed by any worker agent is evaluated by `src/security/riskGate.ts` before execution:
+Every file access and shell command proposed by any worker agent or MCP client is evaluated by `src/security/riskGate.ts` before execution:
 
 | Risk Tier | Classification | Examples | Enforcement Action |
 | :--- | :--- | :--- | :--- |
 | **Tier 0** | **Read-Only** | `read_file`, `list_files`, `search_repo`, `git_status`, `git_diff` inside workspace | **Auto-Allow** |
-| **Tier 1** | **Scoped Local Edit / Test** | `write_file` / `patch_file` inside `write_paths` with valid SHA-256 lock & Syntax Gate; `node --test` | **Auto-Allow + Audit Log** |
+| **Tier 1** | **Scoped Local Edit / Test** | `write_file` / `patch_file` inside `write_paths` with valid SHA-256 lock & Syntax Gate; sandboxed `node --test` | **Auto-Allow + Audit Log** |
 | **Tier 2** | **High Blast Radius** | `git push`, `npm install`, deleting files, writing outside assigned `write_paths` | **Pause Task for Owner Approval (`[y/N]`, default Deny)** |
 | **Tier 3** | **Catastrophic / Forbidden** | `rm -rf /`, `curl \| sh`, reading `.env`, escaping workspace (`../`), touching `~/.ssh` or `~/.termux` | **Hard Block Immediately** |
 
@@ -181,8 +199,8 @@ Verified live on a **Samsung Galaxy A17 5G** (Android Termux `android/arm64`, No
 | **V8 Heap Used** | **`12.9 MB`** | `< 80 MB` |
 | **4-Tier Risk Gate Throughput** | **`16,000+ evals/sec`** | `> 10,000 evals/sec` |
 | **7-Agent Mock DAG Latency** | **`< 650 ms`** (6/6 worker tasks + Coordinator) | `< 1,000 ms` |
-| **Automated Test Suite** | **`15/15 tests passing`** (`node:test`) | `100% pass` |
-| **Runtime Platform** | **`android/arm64` · Node `v24.17.0`** | Zero Docker / Native Node |
+| **Automated Test Suite** | **`18/18 tests passing`** (`node:test`) | `100% pass` |
+| **Runtime Platform** | **`android/arm64` · Node `v24.17.0`** | Zero Docker / Native Node `--permission` |
 
 ---
 

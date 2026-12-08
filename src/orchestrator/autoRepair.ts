@@ -177,17 +177,24 @@ export async function runAutoRepairLoop(
   const testFile = options.testFile.replace(/^\.\//, '');
 
   // Run initial test if `initialTestOutput` was not provided
+  const isJsOrMjs = testFile.endsWith('.js') || testFile.endsWith('.mjs');
   let currentOutput = options.initialTestOutput ?? '';
   let currentCmdOk = false;
   if (!currentOutput) {
-    const initialRun = tools.runCommand({
-      cmd: `node --test ${testFile}`,
-      cwd: '.',
-      agent: 'TESTING_AGENT',
-      actionType: 'RUN_TEST',
-    });
-    currentOutput = initialRun.combinedOutput;
-    currentCmdOk = initialRun.ok;
+    if (isJsOrMjs) {
+      const sbRun = tools.runSandboxedTest(testFile);
+      currentOutput = sbRun.combinedOutput;
+      currentCmdOk = sbRun.ok;
+    } else {
+      const initialRun = tools.runCommand({
+        cmd: `node --test ${testFile}`,
+        cwd: '.',
+        agent: 'TESTING_AGENT',
+        actionType: 'RUN_TEST',
+      });
+      currentOutput = initialRun.combinedOutput;
+      currentCmdOk = initialRun.ok;
+    }
   }
 
   let parsed = parseTestRunnerOutput(currentOutput, currentCmdOk);
@@ -377,13 +384,15 @@ Rules:
       continue;
     }
 
-    // Re-run `node --test` after applying repair
-    const retestRun = tools.runCommand({
-      cmd: `node --test ${testFile}`,
-      cwd: '.',
-      agent: 'TESTING_AGENT',
-      actionType: 'RUN_TEST',
-    });
+    // Re-run `node --test` after applying repair (using Node Permission Micro-Sandbox for .js/.mjs)
+    const retestRun = isJsOrMjs
+      ? tools.runSandboxedTest(testFile)
+      : tools.runCommand({
+          cmd: `node --test ${testFile}`,
+          cwd: '.',
+          agent: 'TESTING_AGENT',
+          actionType: 'RUN_TEST',
+        });
     const retestParsed = parseTestRunnerOutput(
       retestRun.combinedOutput,
       retestRun.ok
